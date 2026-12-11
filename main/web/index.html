@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="pl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Laser – panel</title>
+<style>
+/* kolory i kształty jak na ekranie panelu (ui_common.h) */
+@font-face { font-family: Montserrat; src: url(/font.ttf) format("truetype"); font-weight: 500; }
+:root {
+  --bg: #0F1216; --card: #171B21; --btn: #1C2128; --btn-press: #2C343E; --line: #2A313A; --div: #252B33;
+  --text: #E8EAED; --muted: #9AA3AD; --dim: #5C6670;
+  --amber: #FFB020; --amber-press: #E09A10; --on-amber: #1A1300;
+  --red: #C62F35; --red-txt: #FF8A8F; --green: #5BE39A; --blue: #7CC0FF;
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0 auto; max-width: 520px; padding: 16px 16px 40px;
+  font: 500 16px/1.4 Montserrat, system-ui, sans-serif; color: var(--text);
+}
+header { display: flex; align-items: center; gap: 12px; height: 64px; margin-bottom: 12px; }
+header h1 { flex: 1; margin: 0; font-size: 24px; font-weight: 500; }
+.pill {
+  padding: 10px 18px; border-radius: 999px; font-size: 18px; letter-spacing: 1px;
+  background: var(--btn); color: var(--muted); white-space: nowrap;
+}
+.pill.idle  { background: #16324F; color: var(--blue); }
+.pill.run   { background: #123A26; color: var(--green); }
+.pill.hold  { background: #3A2C0F; color: var(--amber); }
+.pill.alarm { background: #4A1517; color: var(--red-txt); }
+.card {
+  background: var(--card); border-radius: 16px; padding: 18px 22px; margin-bottom: 14px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.card h2 { margin: 0; font-size: 20px; font-weight: 500; }
+.hint { margin: 0; color: var(--muted); font-size: 14px; }
+.row { display: flex; gap: 12px; align-items: stretch; }
+.btn {
+  display: flex; align-items: center; justify-content: center; min-height: 56px; padding: 6px 16px;
+  border-radius: 14px; border: 1px solid var(--line); background: var(--btn); color: var(--text);
+  font: inherit; font-size: 18px; cursor: pointer; user-select: none;
+}
+.btn:active { background: var(--btn-press); }
+.btn.file { flex: 1; min-width: 0; justify-content: flex-start; color: var(--muted); }
+.btn.file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn.file.chosen { color: var(--text); }
+.btn.accent { background: var(--amber); border: 0; color: var(--on-amber); }
+.btn.accent:active { background: var(--amber-press); }
+.btn:disabled { background: var(--btn); color: var(--dim); border: 1px solid var(--line); cursor: default; }
+input[type=file] { display: none; }
+.msg { margin: 0; min-height: 1.4em; color: var(--muted); }
+.msg.ok { color: var(--green); }
+.msg.err { color: var(--red-txt); }
+.bar { height: 8px; border-radius: 4px; background: var(--btn); overflow: hidden; display: none; }
+.bar.on { display: block; }
+.bar div { height: 100%; width: 0; background: var(--amber); transition: width .3s; }
+.kv { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 14px; }
+.kv b { color: var(--text); font-weight: 500; text-align: right; }
+.sep { height: 1px; background: var(--div); }
+</style>
+
+<header>
+  <h1>Laser – panel</h1>
+  <span class="pill" id="pill">…</span>
+</header>
+
+<section class="card">
+  <h2>Plik G-code na kartę SD</h2>
+  <div class="kv">Karta SD panelu<b id="sd">…</b></div>
+  <div class="row">
+    <label class="btn file" id="f-l"><input type="file" id="f" accept=".nc,.gcode,.gc,.ngc,.tap,.txt"><span>Wybierz plik…</span></label>
+    <button class="btn accent" id="f-b">Wyślij</button>
+  </div>
+  <div class="bar" id="f-bar"><div></div></div>
+  <p class="msg" id="f-m"></p>
+</section>
+
+<section class="card">
+  <h2>Firmware panelu</h2>
+  <div class="kv">Działa<b id="ver">…</b></div>
+  <div class="row">
+    <label class="btn file" id="o-l"><input type="file" id="o" accept=".bin"><span>guition_panel.bin…</span></label>
+    <button class="btn accent" id="o-b">Wgraj</button>
+  </div>
+  <div class="bar" id="o-bar"><div></div></div>
+  <p class="msg" id="o-m"></p>
+</section>
+
+<section class="card">
+  <h2>Firmware płyty</h2>
+  <p class="hint">Plik .bin grblHAL (env CREALITY_V427_LASER). Płyta: Idle, sterowanie z panelu, karta SD w płycie.</p>
+  <div class="row">
+    <label class="btn file" id="b-l"><input type="file" id="b" accept=".bin"><span>firmware.bin…</span></label>
+    <button class="btn accent" id="b-b">Wgraj na płytę</button>
+  </div>
+  <div class="bar" id="b-bar"><div></div></div>
+  <p class="msg" id="b-m"></p>
+  <div class="sep"></div>
+  <div class="kv">Wersja przed<b id="b-old">–</b></div>
+  <div class="kv">Wersja po<b id="b-new">–</b></div>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+
+function msg(p, text, cls) { const m = $(p + '-m'); m.textContent = text; m.className = 'msg' + (cls ? ' ' + cls : ''); }
+function bar(p, frac) {
+  const b = $(p + '-bar');
+  b.classList.toggle('on', frac !== null);
+  if (frac !== null) b.firstChild.style.width = Math.round(frac * 100) + '%';
+}
+
+// wybór pliku: nazwa w przycisku
+for (const p of ['f', 'o', 'b']) {
+  $(p).onchange = () => {
+    const f = $(p).files[0];
+    if (f) { $(p + '-l').querySelector('span').textContent = f.name; $(p + '-l').classList.add('chosen'); }
+  };
+}
+
+// wysyłanie z postępem (fetch nie podaje postępu wysyłania)
+function send(method, url, file, p) {
+  return new Promise(res => {
+    const x = new XMLHttpRequest();
+    x.open(method, url);
+    x.upload.onprogress = e => { if (e.lengthComputable) bar(p, e.loaded / e.total); };
+    x.onload = () => res({ ok: x.status >= 200 && x.status < 300, status: x.status, text: x.responseText });
+    x.onerror = () => res({ ok: false, status: 0, text: 'brak połączenia z panelem' });
+    x.send(file);
+  });
+}
+
+async function run(p, method, url, busyText, okText) {
+  const f = $(p).files[0];
+  if (!f) { msg(p, 'Najpierw wybierz plik', 'err'); return null; }
+  $(p + '-b').disabled = true;
+  msg(p, busyText); bar(p, 0);
+  const r = await send(method, url(f), f, p);
+  $(p + '-b').disabled = false;
+  if (!r.ok) { bar(p, null); msg(p, 'Błąd ' + (r.status || '') + ': ' + r.text, 'err'); return null; }
+  if (okText) { msg(p, okText(f), 'ok'); }
+  return r;
+}
+
+$('f-b').onclick = () => run('f', 'PUT', f => '/upload/' + encodeURIComponent(f.name), 'Wysyłanie…', f => 'Zapisano: ' + f.name);
+$('o-b').onclick = () => run('o', 'POST', () => '/ota', 'Wgrywanie… (ekran panelu gaśnie na czas zapisu)', () => 'Wgrano – panel uruchamia się ponownie');
+$('b-b').onclick = async () => {
+  if (await run('b', 'POST', () => '/board', 'Przesyłanie do panelu…', null)) { $('b-b').disabled = true; bpoll(); }
+};
+
+async function bpoll() {
+  try {
+    const j = await (await fetch('/board/status')).json();
+    const busy = j.state == 1;
+    msg('b', j.msg + (busy && j.sent ? ' – ' + Math.round(j.sent / 1024) + ' / ' + Math.round(j.total / 1024) + ' KB' : ''),
+        j.state == 2 ? 'ok' : j.state == 3 ? 'err' : '');
+    bar('b', busy && j.total ? j.sent / j.total : null);
+    $('b-old').textContent = j.old || '–';
+    $('b-new').textContent = j.new || '–';
+    $('b-b').disabled = busy;
+    if (busy) setTimeout(bpoll, 1000);
+  } catch (e) { setTimeout(bpoll, 2000); }
+}
+
+// stan maszyny jak pigułka na ekranie panelu
+const STATES = { Idle: 'idle', Run: 'run', Jog: 'run', Home: 'run', Hold: 'hold', Door: 'hold', Alarm: 'alarm' };
+async function spoll() {
+  try {
+    const j = await (await fetch('/status')).json();
+    const pill = $('pill');
+    if (j.stale) { pill.textContent = 'BRAK ŁĄCZA'; pill.className = 'pill'; }
+    else {
+      const base = j.state.split(':')[0];
+      pill.textContent = base.toUpperCase();
+      pill.className = 'pill ' + (STATES[base] || '');
+    }
+    $('ver').textContent = j.ver;
+    $('sd').textContent = j.sd ? 'włożona' : 'brak';
+    $('sd').style.color = j.sd ? '' : 'var(--red-txt)';
+  } catch (e) {
+    $('pill').textContent = 'BRAK PANELU'; $('pill').className = 'pill';
+  }
+  setTimeout(spoll, 2000);
+}
+spoll();
+bpoll();
+</script>
+</html>

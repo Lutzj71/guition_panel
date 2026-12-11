@@ -48,6 +48,11 @@ potwierdza się po 20 s pracy (`main.c`), restart wcześniej = powrót do poprze
 na czas OTA podświetlenie jest gaszone. **Nie włączać `CONFIG_LCD_DSI_ISR_CACHE_SAFE`** – wymaga callbacku
 w IRAM, którego esp_lvgl_port dla DSI nie ma; ekran rysuje wtedy tylko pierwszą porcję (górne ~12%).
 
+**Aktualizacja firmware płyty z panelu** (od 2026-12-11, `board_update.c`, niesprawdzona z płytą): strona
+`http://<adres>/`, sekcja „Aktualizacja firmware płyty”. Panel wysyła plik YMODEM na kartę SD płyty, wysyła
+`$REBOOT`, a bootloader Creality wgrywa plik. Protokół: `..\STM32F1xx\docs\panel_board_update.md`.
+Na czas YMODEM łącze przechodzi w tryb surowy (`grbl_raw_*`): bez odpytywania, `grbl_send_*` nic nie wysyła.
+
 ## Ustalenia
 
 - ESP-IDF ≥ 5.4.2 (zalecane 5.5), cel `esp32p4`, układ rev v1.3 (`CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y`).

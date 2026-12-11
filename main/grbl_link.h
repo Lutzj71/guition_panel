@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // Łącze z grblHAL po UART (USART3 płyty, MPG_ENABLE=2, 115200 8N1).
@@ -46,3 +47,12 @@ void grbl_send_realtime(char c);
 void grbl_mpg_toggle(void);
 // Wysyła 0x8B tylko gdy znany stan różni się od żądanego (albo jest nieznany).
 void grbl_mpg_request(bool panel_controls);
+
+// Tryb surowy dla YMODEM (aktualizacja płyty): wstrzymuje odpytywanie, grbl_send_line/realtime nic nie
+// wysyłają (send_line zwraca false), odebrane bajty nie są składane w linie, tylko trafiają do bufora.
+void grbl_raw_begin(void);
+void grbl_raw_end(void);
+bool grbl_raw_active(void);
+bool grbl_raw_write(const void *buf, size_t n);
+int  grbl_raw_read(uint8_t *b, int timeout_ms);    // bajt albo -1 po czasie
+void grbl_raw_flush(void);

@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 
 static const char *TAG = "grbl";
@@ -24,6 +25,9 @@ static float s_wco_x, s_wco_y;
 static bool s_wco_known;
 static int64_t s_last_report_us;
 static SemaphoreHandle_t s_mtx, s_tx_mtx;
+// Tryb surowy (YMODEM): odpytywanie wstrzymane, grbl_send_* blokowane, odebrane bajty idą do s_raw_rx.
+static volatile bool s_raw;
+static StreamBufferHandle_t s_raw_rx;
 
 static grbl_resp_cb_t s_resp_cb[MAX_CB]; static void *s_resp_ctx[MAX_CB]; static int s_resp_n;
 static grbl_line_cb_t s_line_cb[MAX_CB]; static void *s_line_ctx[MAX_CB]; static int s_line_n;
@@ -126,6 +130,12 @@ static void handle_line(char *line)
     bool is_ok = !strcmp(line, "ok");
     bool is_err = !strncmp(line, "error:", 6);
     if (!is_ok) ESP_LOGI(TAG, "< %s", line);     // komunikaty, błędy, alarmy, baner startowy
+    if (!strncmp(line, "GrblHAL", 7) || !strncmp(line, "Grbl ", 5)) {
+        // restart płyty - tryb MPG po starcie nieznany, poll poprosi o pełny raport
+        xSemaphoreTake(s_mtx, portMAX_DELAY);
+        s_st.mpg = -1;
+        xSemaphoreGive(s_mtx);
+    }
     if (is_ok || is_err || !strncmp(line, "ALARM:", 6)) {
         xSemaphoreTake(s_mtx, portMAX_DELAY);
         if (is_err) s_st.last_error = atoi(line + 6);
@@ -146,6 +156,11 @@ static void rx_task(void *arg)
     uint8_t b;
     for (;;) {
         if (uart_read_bytes(GRBL_UART_NUM, &b, 1, pdMS_TO_TICKS(50)) != 1) continue;
+        if (s_raw) {
+            xStreamBufferSend(s_raw_rx, &b, 1, 0);
+            n = 0;
+            continue;
+        }
         if (b == '\r') continue;
         if (b == '\n') {
             line[n] = 0;
@@ -167,6 +182,7 @@ static void poll_task(void *arg)
     for (;;) {
         // Pole MPG: jest tylko w raporcie po zmianie trybu albo w pełnym raporcie (0x87).
         // Dopóki stan nieznany (np. po restarcie panelu), co 3 s prosimy o pełny raport zamiast zwykłego.
+        if (s_raw) { vTaskDelay(pdMS_TO_TICKS(POLL_MS)); continue; }
         int64_t now = esp_timer_get_time();
         xSemaphoreTake(s_mtx, portMAX_DELAY);
         bool need_full = s_st.valid && s_st.mpg < 0;
@@ -191,6 +207,7 @@ void grbl_link_init(void)
 {
     s_mtx = xSemaphoreCreateMutex();
     s_tx_mtx = xSemaphoreCreateMutex();
+    s_raw_rx = xStreamBufferCreate(256, 1);
 
     const uart_config_t cfg = {
         .baud_rate = GRBL_UART_BAUD,
@@ -237,6 +254,7 @@ bool grbl_send_line(const char *line)
     memcpy(buf, line, n);
     buf[n++] = '\n';
     xSemaphoreTake(s_tx_mtx, portMAX_DELAY);
+    if (s_raw) { xSemaphoreGive(s_tx_mtx); return false; }
     int w = uart_write_bytes(GRBL_UART_NUM, buf, n);
     xSemaphoreGive(s_tx_mtx);
     return w == (int)n;
@@ -245,9 +263,40 @@ bool grbl_send_line(const char *line)
 void grbl_send_realtime(char c)
 {
     xSemaphoreTake(s_tx_mtx, portMAX_DELAY);
-    uart_write_bytes(GRBL_UART_NUM, &c, 1);
+    if (!s_raw) uart_write_bytes(GRBL_UART_NUM, &c, 1);
     xSemaphoreGive(s_tx_mtx);
 }
+
+void grbl_raw_begin(void)
+{
+    xSemaphoreTake(s_tx_mtx, portMAX_DELAY);
+    s_raw = true;
+    xSemaphoreGive(s_tx_mtx);
+    vTaskDelay(pdMS_TO_TICKS(300));        // dokończenie odpowiedzi na ostatnie '?'
+    xStreamBufferReset(s_raw_rx);
+}
+
+void grbl_raw_end(void)
+{
+    xSemaphoreTake(s_tx_mtx, portMAX_DELAY);
+    s_raw = false;
+    xSemaphoreGive(s_tx_mtx);
+}
+
+bool grbl_raw_active(void) { return s_raw; }
+
+bool grbl_raw_write(const void *buf, size_t n)
+{
+    if (!s_raw) return false;
+    return uart_write_bytes(GRBL_UART_NUM, buf, n) == (int)n;
+}
+
+int grbl_raw_read(uint8_t *b, int timeout_ms)
+{
+    return xStreamBufferReceive(s_raw_rx, b, 1, pdMS_TO_TICKS(timeout_ms)) == 1 ? *b : -1;
+}
+
+void grbl_raw_flush(void) { xStreamBufferReset(s_raw_rx); }
 
 void grbl_mpg_toggle(void)
 {

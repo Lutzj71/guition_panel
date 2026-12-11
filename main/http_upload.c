@@ -8,6 +8,7 @@
 #include <stdlib.h>
 
 #include "board.h"
+#include "board_update.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "log_buf.h"
@@ -17,45 +18,51 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "gcode_stream.h"
+#include "grbl_link.h"
 #include "sdcard.h"
 
 static const char *TAG = "http";
 static httpd_handle_t s_srv;
 
-static const char PAGE_HEAD[] =
-    "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-    "<title>Laser - panel</title>"
-    "<body style='font-family:sans-serif;max-width:480px;margin:2em auto;padding:0 1em'>"
-    "<h2>Wgraj plik G-code na kartę SD</h2>"
-    "<input type=file id=f accept='.nc,.gcode,.gc,.ngc,.tap,.txt'> <button onclick=up()>Wyślij</button>"
-    "<p id=s></p>"
-    "<h2>Aktualizacja firmware panelu</h2><p>";
-static const char PAGE_TAIL[] =
-    "</p><input type=file id=o accept='.bin'> <button onclick=ota()>Wgraj</button>"
-    "<p id=os></p>"
-    "<script>async function up(){const f=document.getElementById('f').files[0];"
-    "if(!f)return;const s=document.getElementById('s');s.textContent='Wysyłanie...';"
-    "const r=await fetch('/upload/'+encodeURIComponent(f.name),{method:'PUT',body:f});"
-    "s.textContent=r.ok?'Zapisano: '+f.name:'Błąd '+r.status+': '+await r.text();}"
-    "async function ota(){const f=document.getElementById('o').files[0];"
-    "if(!f)return;const s=document.getElementById('os');s.textContent='Wgrywanie...';"
-    "try{const r=await fetch('/ota',{method:'POST',body:f});"
-    "s.textContent=r.ok?'Wgrano - panel uruchamia się ponownie':'Błąd '+r.status+': '+await r.text();}"
-    "catch(e){s.textContent='Błąd połączenia: '+e;}}</script>";
+// Strona (main/web/index.html) i czcionka ekranu panelu, osadzone w firmware.
+extern const char index_html[] asm("_binary_index_html_start");
+extern const uint8_t ttf_start[] asm("_binary_Montserrat_Medium_ttf_start");
+extern const uint8_t ttf_end[] asm("_binary_Montserrat_Medium_ttf_end");
 
 static esp_err_t get_root(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_send(req, index_html, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t get_font(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "font/ttf");
+    httpd_resp_set_hdr(req, "Cache-Control", "max-age=604800");
+    return httpd_resp_send(req, (const char *)ttf_start, ttf_end - ttf_start);
+}
+
+// Stan dla strony: wersja panelu, karta SD, stan maszyny (jak pigułka na ekranie).
+static esp_err_t get_status(httpd_req_t *req)
 {
     const esp_app_desc_t *d = esp_app_get_description();
     const esp_partition_t *p = esp_ota_get_running_partition();
     // data w opisie aplikacji nie zmienia się przy budowaniu przyrostowym - skrót ELF jest jednoznaczny
-    char sha[9], ver[160];
+    char sha[9];
     esp_app_get_elf_sha256(sha, sizeof sha);
-    snprintf(ver, sizeof ver, "Działa: %s, obraz %s, partycja %s", d->project_name, sha, p ? p->label : "?");
-    httpd_resp_set_type(req, "text/html; charset=utf-8");
-    httpd_resp_sendstr_chunk(req, PAGE_HEAD);
-    httpd_resp_sendstr_chunk(req, ver);
-    httpd_resp_sendstr_chunk(req, PAGE_TAIL);
-    return httpd_resp_sendstr_chunk(req, NULL);
+    grbl_status_t st;
+    grbl_link_get_status(&st);
+    char state[sizeof st.state];
+    strlcpy(state, st.state, sizeof state);
+    for (char *c = state; *c; c++) if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) *c = '?';
+    char buf[320];
+    snprintf(buf, sizeof buf,
+             "{\"ver\":\"%s %s (%s)\",\"sd\":%s,\"job\":%s,\"stale\":%s,\"state\":\"%s\",\"mpg\":%d}",
+             d->project_name, sha, p ? p->label : "?", sdcard_mounted() ? "true" : "false",
+             gcode_stream_active() ? "true" : "false", st.stale ? "true" : "false", state, st.mpg);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
 }
 
 static esp_err_t get_log(httpd_req_t *req)
@@ -139,6 +146,49 @@ static esp_err_t post_ota(httpd_req_t *req)
     return ESP_OK;
 }
 
+// ---------------------------------------------------------------- firmware płyty
+
+// POST /board, ciało = firmware grblHAL (.bin). Plik trafia do PSRAM, dalej zadanie bu (YMODEM + $REBOOT).
+static esp_err_t post_board(httpd_req_t *req)
+{
+    if (bu_busy()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_send(req, "Aktualizacja płyty już trwa", HTTPD_RESP_USE_STRLEN);
+    }
+    if (req->content_len <= 0 || req->content_len > BU_MAX_SIZE)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Nieprawidłowy rozmiar pliku");
+    uint8_t *img = heap_caps_malloc(req->content_len, MALLOC_CAP_SPIRAM);
+    if (!img) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Brak pamięci");
+    int got = 0, timeouts = 0;
+    while (got < (int)req->content_len) {
+        int n = httpd_req_recv(req, (char *)img + got, req->content_len - got);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 5) continue;
+        if (n <= 0) { free(img); return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Przerwane przesyłanie"); }
+        timeouts = 0;
+        got += n;
+    }
+    const char *why;
+    if (!bu_start(img, got, &why)) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_send(req, why, HTTPD_RESP_USE_STRLEN);
+    }
+    ESP_LOGI(TAG, "firmware płyty: %d B, start aktualizacji", got);
+    return httpd_resp_send(req, "OK", HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t get_board_status(httpd_req_t *req)
+{
+    bu_status_t st;
+    bu_get(&st);
+    char buf[400];
+    // msg bez cudzysłowów i ukośników wstecznych (komunikaty własne + nazwy plików z bezpiecznych znaków)
+    for (char *p = st.msg; *p; p++) if (*p == '"' || *p == '\\') *p = '\'';
+    snprintf(buf, sizeof buf, "{\"state\":%d,\"sent\":%d,\"total\":%d,\"msg\":\"%s\",\"old\":\"%s\",\"new\":\"%s\"}",
+             st.state, st.sent, st.total, st.msg, st.build_old, st.build_new);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
+}
+
 // Dozwolone znaki nazwy: litery, cyfry, . _ - (bez ścieżek); rozszerzenie jak w liście plików.
 static bool safe_name(const char *n)
 {
@@ -197,6 +247,7 @@ void http_upload_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
+    cfg.max_uri_handlers = 12;
     if (httpd_start(&s_srv, &cfg) != ESP_OK) { s_srv = NULL; return; }
     httpd_uri_t root = {.uri = "/", .method = HTTP_GET, .handler = get_root};
     httpd_uri_t up = {.uri = "/upload/*", .method = HTTP_PUT, .handler = put_upload};
@@ -206,6 +257,14 @@ void http_upload_start(void)
     httpd_register_uri_handler(s_srv, &root);
     httpd_register_uri_handler(s_srv, &up);
     httpd_register_uri_handler(s_srv, &ota);
+    httpd_uri_t brd = {.uri = "/board", .method = HTTP_POST, .handler = post_board};
+    httpd_uri_t brs = {.uri = "/board/status", .method = HTTP_GET, .handler = get_board_status};
+    httpd_register_uri_handler(s_srv, &brd);
+    httpd_register_uri_handler(s_srv, &brs);
+    httpd_uri_t font = {.uri = "/font.ttf", .method = HTTP_GET, .handler = get_font};
+    httpd_uri_t stat = {.uri = "/status", .method = HTTP_GET, .handler = get_status};
+    httpd_register_uri_handler(s_srv, &font);
+    httpd_register_uri_handler(s_srv, &stat);
 }
 
 void http_upload_stop(void)
