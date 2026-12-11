@@ -28,12 +28,25 @@ brak admina). Wyniki builda są w `C:\gp\build`, nie w repo. Wymagana zmienna `E
 (inaczej Kconfig `esp_wifi_remote` pomija opcje `CONFIG_WIFI_RMT_*`). Po zmianie `sdkconfig.defaults`
 usuń `C:\gp\sdkconfig`, bo wygenerowany plik ma pierwszeństwo.
 
-Port COM panelu zmienia numer po resecie USB (widziano COM12, COM15) i na chwilę znika – sprawdź
-`[System.IO.Ports.SerialPort]::GetPortNames()`. Logi: USB-Serial-JTAG, 115200, reset przez RTS.
+**Port COM panelu istnieje tylko w trybie BOOT** (ustalone 2026-12-11): złącza USB-C idą do USB OTG, port
+wystawia ROM; działający firmware nie ma portu USB (konsola USB-Serial-JTAG nie jest wyprowadzona).
+Do flashowania przez USB użytkownik przełącza panel w BOOT (widziano COM12, COM15, COM16), po wgraniu port
+znika. **Logi czytaj przez Wi-Fi: `curl http://<adres>/log`** (bufor 32 KB od startu, `log_buf.c`).
 Panic dekoduj `riscv32-esp-elf-addr2line -pfiaC -e C:\gp\build\guition_panel.elf <adres>`.
 
-Partycja aplikacji (`SINGLE_APP_LARGE`, 0x177000 B) ma wolne tylko ~7% – przy dalszej rozbudowie
-potrzebna własna tablica partycji (flash 16 MB).
+Tablica partycji `partitions.csv` (od 2026-12-11): dwie partycje OTA po 4 MB (`ota_0` @0x20000, `ota_1`),
+NVS pod starym adresem 0x9000. Zmiana tablicy wymaga wgrania przez USB (`-Cmd flash`), potem OTA po Wi-Fi:
+
+```
+powershell -ExecutionPolicy Bypass -File tools\idf-build.ps1 -Cmd ota -Ip <adres panelu>
+```
+
+albo strona `http://<adres>/` (formularz „Aktualizacja firmware panelu”, pokazuje działającą wersję i partycję).
+`POST /ota` sprawdza nazwę projektu w obrazie, odmawia w trakcie zadania. Rollback włączony: nowy obraz
+potwierdza się po 20 s pracy (`main.c`), restart wcześniej = powrót do poprzedniego. OTA sprawdzone 2026-12-11
+(ok. 23 s na 1,4 MB). Podczas zapisu flasha obraz DSI miga (cache wyłączony, przerwanie DSI czeka), więc
+na czas OTA podświetlenie jest gaszone. **Nie włączać `CONFIG_LCD_DSI_ISR_CACHE_SAFE`** – wymaga callbacku
+w IRAM, którego esp_lvgl_port dla DSI nie ma; ekran rysuje wtedy tylko pierwszą porcję (górne ~12%).
 
 ## Ustalenia
 
@@ -47,6 +60,10 @@ potrzebna własna tablica partycji (flash 16 MB).
   grblHAL z `MPG_ENABLE=2`, przełączanie znakiem 0x8B (przełącza, nie ustawia).
 - Ekrany: Główny, Ruch, Praca, Ustawienia (+edycja), Alarm, Pliki (karta SD, podkatalogi), Wi-Fi.
   Makieta: https://claude.ai/artifact/QaSk7QgnDGDfL8GGXo8aZG
+- Ustawienia maszyny (`$$`) są w flashu płyty (0x0803F000), nie w panelu. Ustawienia > Panel ma kopię na kartę
+  (`settings_backup.c`: `$I` jako komentarze + `$$` do `grbl_settings.txt`, poprzednia → `.bak`) i przywracanie
+  (najpierw `$$`, wysyła tylko różnice, po jednej linii z czekaniem na ok; potwierdzenie drugim dotknięciem).
+  Niesprawdzone na sprzęcie.
 - Strumieniowanie G-code z karty SD metodą character counting (okno 120 B); ścieżka pliku względem karty
   (do 127 znaków, nazwa wpisu do 63). Upload przez HTTP po Wi-Fi tylko do katalogu głównego
   (bez uwierzytelniania – tylko sieć domowa).
@@ -79,6 +96,11 @@ przełącznik sterowania (MPG), odczyt `$$` i zapis ustawień, `$X`, jog (silnik
 
 **Niesprawdzone:**
 - Strumieniowanie zadania z karty na maszynę, bazowanie z krańcówkami, PWM lasera (polaryzacja `$16`).
+- Laser (płytka laser_ctrl, opis `..\STM32F1xx\docs\laser_ctrl.md` i `panel_laser_ctrl.md`): PWM na BL_T OUT
+  (PB0) przez bufor 5 V, `$16=0`; przekaźnik zasilania głowicy na wyjściu NOZ (PA1) = **spindle enable**
+  (od commitu płyty add1c7b, 2026-12-10; wcześniejsze `M64 P0`/`M65 P0` już nie działa). Przełącznik
+  „Zasilanie” na ekranie głównym wysyła `M3 S0`/`M5`, stan bierze z pola `A:` raportu. Wiersz lasera:
+  „Głowica zasilona” (A:S, S=0) / „Laser włączony” (A:S, S>0). Impuls testowy czeka 50 ms na przekaźnik.
 - Wi-Fi: **działa** (2026-11-18) – C6 zaktualizowany do 2.12.9 przez UART0 na złączu JP1 (`C6_U0RXD`/
   `C6_U0TXD`/GND z konwertera 3,3 V, `C6_IO9` do masy + reset `C6_CHIP_PU`; **przed flashowaniem C6
   zatrzymać P4**, bo resetuje C6 przez GPIO54; obraz z esphome.github.io/esp-hosted-firmware pod 0x10000,

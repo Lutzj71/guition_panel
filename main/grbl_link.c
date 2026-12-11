@@ -58,7 +58,10 @@ static void parse_status(char *line)
 
     float px = n.mx, py = n.my;
     bool is_wpos = false, have_pos = false;
-    n.laser_on = false;   // pole A: jest w raporcie tylko gdy któryś akcesoriów jest aktywny
+    // Pole A: przychodzi tylko razem z Ov: (co kilkanaście raportów albo zaraz po zmianie) i tylko gdy
+    // któreś akcesorium jest aktywne. Raport z Ov: bez A: = wyłączone; raport bez Ov: nie zmienia stanu.
+    bool have_ov = false, have_a = false;
+    if (esp_timer_get_time() - s_last_report_us > STALE_US) n.laser_on = false;   // po przerwie (np. reset płyty)
 
     char *save = NULL;
     char *tok = strtok_r(line, "|", &save);
@@ -84,15 +87,19 @@ static void parse_status(char *line)
         } else if (!strncmp(tok, "F:", 2)) {
             n.feed = strtof(tok + 2, NULL);
         } else if (!strncmp(tok, "Ov:", 3)) {
+            have_ov = true;
             n.ov_feed = (int)strtol(tok + 3, &p, 10);
             if (*p == ',') n.ov_rapid = (int)strtol(p + 1, &p, 10);
             if (*p == ',') n.ov_spindle = (int)strtol(p + 1, NULL, 10);
         } else if (!strncmp(tok, "A:", 2)) {
+            have_a = true;
             n.laser_on = strchr(tok + 2, 'S') || strchr(tok + 2, 'C');
         } else if (!strncmp(tok, "MPG:", 4)) {
             n.mpg = atoi(tok + 4);
         }
     }
+    if (have_ov && !have_a) n.laser_on = false;
+    if (prev.laser_on != n.laser_on) ESP_LOGI(TAG, "wrzeciono/przekaźnik: %s", n.laser_on ? "wł." : "wył.");
     if (have_pos) {
         float ox = s_wco_known ? s_wco_x : 0, oy = s_wco_known ? s_wco_y : 0;
         if (is_wpos) { n.wx = px; n.wy = py; n.mx = px + ox; n.my = py + oy; }

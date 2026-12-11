@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "sdcard.h"
+#include "settings_backup.h"
 #include "ui_common.h"
 #include "wifi_mgr.h"
 
@@ -16,6 +17,7 @@ static grbl_status_t cur;
 static bool can_change(void)
 {
     if (cur.stale) { ui_toast("Brak łącza z maszyną"); return false; }
+    if (sb_busy()) { ui_toast("Trwa kopia lub przywracanie ustawień"); return false; }
     if (cur.mpg == 0) { ui_toast("Sterowanie ma komputer"); return false; }
     if (cur.state_id != GRBL_ST_IDLE && cur.state_id != GRBL_ST_ALARM) {
         ui_toast("Zmiany tylko w stanie Idle lub Alarm");
@@ -47,9 +49,31 @@ static void panel_row_cb(lv_event_t *e)
     case 0: ui_goto(SCR_WIFI); break;
     case 2:
         if (cur.stale) { ui_toast("Brak łącza z maszyną"); break; }
+        if (sb_busy()) { ui_toast("Trwa kopia lub przywracanie ustawień"); break; }
         settings_refresh();
         ui_toast("Wczytuję ustawienia z maszyny…");
         break;
+    case 3: {           // kopia $$ na kartę
+        if (!can_change()) break;
+        const char *why;
+        if (sb_start_backup(&why)) ui_toast("Zapisuję kopię ustawień…");
+        else ui_toast("%s", why);
+        break;
+    }
+    case 4: {           // przywracanie – drugie dotknięcie w ciągu 4 s potwierdza
+        if (!can_change()) break;
+        static uint32_t armed_at;
+        if (!armed_at || lv_tick_elaps(armed_at) > 4000) {
+            armed_at = lv_tick_get() | 1;
+            ui_toast("Dotknij ponownie, aby nadpisać ustawienia maszyny kopią z karty");
+            break;
+        }
+        armed_at = 0;
+        const char *why;
+        if (sb_start_restore(&why)) ui_toast("Przywracam ustawienia…");
+        else ui_toast("%s", why);
+        break;
+    }
     default: break;
     }
 }
@@ -130,6 +154,10 @@ static void rebuild(void)
     add_value(r, sdcard_mounted() ? "gotowa" : "brak", "", false);
     r = make_row("Wczytaj z maszyny", "odczyt $$", panel_row_cb, (void *)2);
     add_value(r, LV_SYMBOL_REFRESH, "", false);
+    r = make_row("Kopia ustawień na kartę", "zapis $$ do " SB_FILE, panel_row_cb, (void *)3);
+    add_value(r, LV_SYMBOL_SAVE, "", false);
+    r = make_row("Przywróć z karty", "wysyła tylko różniące się wartości", panel_row_cb, (void *)4);
+    add_value(r, LV_SYMBOL_UPLOAD, "", false);
 }
 
 static void tab_cb(lv_event_t *e)
@@ -186,8 +214,19 @@ lv_obj_t *ui_settings_create(void)
 void ui_settings_update(const grbl_status_t *st)
 {
     cur = *st;
-    lv_label_set_text(status_lbl, settings_loaded() ? LV_SYMBOL_OK " Zapisane w EEPROM" : "Wczytywanie…");
-    lv_obj_set_style_text_color(status_lbl, settings_loaded() ? C_GREEN : C_MUTED, 0);
+    sb_status_t sb;
+    sb_get(&sb);
+    if (sb.state == SB_BUSY) {
+        char b[32];
+        if (sb.restore && sb.total) snprintf(b, sizeof b, "Przywracanie %d/%d", sb.done, sb.total);
+        else snprintf(b, sizeof b, sb.restore ? "Przywracanie…" : "Kopia…");
+        lv_label_set_text(status_lbl, b);
+        lv_obj_set_style_text_color(status_lbl, C_AMBER, 0);
+    } else {
+        if (sb.state != SB_IDLE) { ui_toast("%s", sb.msg); sb_ack(); }
+        lv_label_set_text(status_lbl, settings_loaded() ? LV_SYMBOL_OK " Zapisane w EEPROM" : "Wczytywanie…");
+        lv_obj_set_style_text_color(status_lbl, settings_loaded() ? C_GREEN : C_MUTED, 0);
+    }
 
     int err = settings_take_error();
     if (err) ui_toast("Maszyna odrzuciła zmianę (error:%d)", err);

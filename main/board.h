@@ -33,3 +33,5 @@
 // Inicjalizuje LDO, podświetlenie, DSI + ST7701, dotyk GT911 i LVGL.
 // Zwraca wyświetlacz LVGL albo NULL przy błędzie.
 lv_disp_t *board_init(void);
+// Podświetlenie (gaszone na czas zapisu OTA - przy kasowaniu flasha obraz DSI miga).
+void board_backlight(bool on);

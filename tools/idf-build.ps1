@@ -2,6 +2,7 @@
 #
 # Użycie:  powershell -ExecutionPolicy Bypass -File tools\idf-build.ps1 [-Cmd "build"] [-Port COM12]
 #          (-Cmd np. "build", "flash", "monitor", "set-target esp32p4", "menuconfig"; z -Port dodaje "-p <port>")
+#          -Cmd ota -Ip 192.168.1.50   buduje i wysyła firmware przez Wi-Fi (POST /ota), panel sam się restartuje
 #
 # Dlaczego kopia w C:\gp: komponent esp_hosted ma zagnieżdżone katalogi testowe i przy zwykłej ścieżce
 # projektu (Documents\PlatformIO\...) rozpakowanie kończy się WinError 206 (MAX_PATH). Dopóki w Windows
@@ -14,6 +15,7 @@
 param(
     [string]$Cmd = 'build',
     [string]$Port = '',
+    [string]$Ip = '',
     [string]$Work = 'C:\gp',
     [string]$IdfVer = '5.5.6',
     [string]$IdfPath = $(if ($env:IDF_PATH) { $env:IDF_PATH } else { "C:\esphome-idf\v$IdfVer\esp-idf" }),
@@ -58,8 +60,18 @@ robocopy $src $Work /MIR /XD .git build managed_components tools /XF dependencie
 if ($LASTEXITCODE -ge 8) { throw "robocopy nie skopiował źródeł do $Work (kod $LASTEXITCODE)" }
 
 Set-Location $Work
+$ota = $Cmd -eq 'ota'
+if ($ota -and -not $Ip) { throw "Do -Cmd ota podaj adres panelu: -Ip <adres> (ekran Wi-Fi panelu)" }
 $idfArgs = @()
 if ($Port) { $idfArgs += @('-p', $Port) }
-$idfArgs += $Cmd.Split(' ')
+$idfArgs += $(if ($ota) { @('build') } else { $Cmd.Split(' ') })
 & "$pyEnv\Scripts\python.exe" (Join-Path $IdfPath 'tools\idf.py') @idfArgs
-exit $LASTEXITCODE
+if ($LASTEXITCODE -ne 0 -or -not $ota) { exit $LASTEXITCODE }
+
+$bin = Join-Path $Work 'build\guition_panel.bin'
+Write-Host "OTA: wysyłam $bin do http://$Ip/ota"
+& curl.exe --fail-with-body --show-error --silent --max-time 300 -X POST --data-binary "@$bin" "http://$Ip/ota"
+$rc = $LASTEXITCODE
+Write-Host ''
+if ($rc -eq 0) { Write-Host 'OTA: wgrano, panel uruchamia się ponownie (potwierdzenie po 20 s pracy)' }
+exit $rc

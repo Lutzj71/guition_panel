@@ -5,6 +5,13 @@
 
 static lv_obj_t *pill, *mpg_btn, *mpg_dot, *mpg_lbl;
 static lv_obj_t *x_lbl, *y_lbl, *mach_lbl, *feed_lbl, *pwr_lbl, *laser_dot, *laser_lbl;
+static lv_obj_t *relay_sw;
+
+// Przekaźnik zasilania głowicy: wyjście NOZ płyty (PA1) = spindle enable grblHAL (płyta laser_ctrl).
+// M3 S0 zwiera przekaźnik bez świecenia (tryb lasera $32=1), M5 go puszcza. Stan przełącznika
+// pochodzi z raportu (pole A:S/A:C), więc zgadza się też po M3/M5 z zadania albo z komputera.
+#define RELAY_ON_CMD  "M3 S0"
+#define RELAY_OFF_CMD "M5"
 
 static grbl_status_t cur;
 
@@ -24,6 +31,15 @@ static void zero_cb(lv_event_t *e)
 {
     if (!ui_can_command(&cur)) return;
     grbl_send_line("G10 L20 P0 X0 Y0");
+}
+
+static void relay_cb(lv_event_t *e)
+{
+    if (!ui_can_command(&cur)) return;
+    if (gcode_stream_active()) { ui_toast("Najpierw zakończ zadanie"); return; }
+    bool on = !cur.laser_on;
+    if (!grbl_send_line(on ? RELAY_ON_CMD : RELAY_OFF_CMD)) { ui_toast("Nie udało się wysłać komendy"); return; }
+    ui_toast(on ? "Włączam zasilanie głowicy…" : "Wyłączam zasilanie głowicy…");
 }
 
 static void nav_cb(lv_event_t *e)
@@ -99,6 +115,23 @@ lv_obj_t *ui_main_create(void)
     lv_obj_set_style_pad_column(lrow, 12, 0);
     laser_dot = ui_dot(lrow, 14, C_DIM);
     laser_lbl = ui_label(lrow, "Laser wyłączony", ui_f20, C_MUTED);
+    lv_obj_set_flex_grow(laser_lbl, 1);
+
+    // przełącznik zasilania modułu (przekaźnik) – klika cały przycisk
+    lv_obj_t *rb = ui_button(lrow, NULL, ui_f16, relay_cb, NULL);
+    lv_obj_set_height(rb, 48);
+    lv_obj_set_style_pad_hor(rb, 14, 0);
+    lv_obj_set_flex_flow(rb, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(rb, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(rb, 10, 0);
+    ui_label(rb, "Zasilanie", ui_f16, C_TEXT);
+    relay_sw = lv_switch_create(rb);
+    lv_obj_set_size(relay_sw, 56, 30);
+    lv_obj_clear_flag(relay_sw, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(relay_sw, C_LINE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(relay_sw, C_AMBER, LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(relay_sw, C_MUTED, LV_PART_KNOB);
+    lv_obj_set_style_bg_color(relay_sw, C_ON_AMBER, LV_PART_KNOB | LV_STATE_CHECKED);
 
     // przyciski
     static lv_coord_t col_dsc[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
@@ -138,7 +171,7 @@ void ui_main_update(const grbl_status_t *st)
     snprintf(b, sizeof b, "S%d", (int)st->spindle);
     lv_label_set_text(pwr_lbl, b);
 
-    lv_obj_set_style_bg_color(laser_dot, st->laser_on ? C_AMBER : C_DIM, 0);
-    lv_label_set_text(laser_lbl, st->laser_on ? "Laser włączony" : "Laser wyłączony");
-    lv_obj_set_style_text_color(laser_lbl, st->laser_on ? C_AMBER : C_MUTED, 0);
+    ui_laser_set(laser_dot, laser_lbl, st);
+    if (!st->stale && st->laser_on) lv_obj_add_state(relay_sw, LV_STATE_CHECKED);
+    else                            lv_obj_clear_state(relay_sw, LV_STATE_CHECKED);
 }

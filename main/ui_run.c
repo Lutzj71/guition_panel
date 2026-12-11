@@ -156,9 +156,7 @@ void ui_run_update(const grbl_status_t *st)
     ui_fmt_mm(b, sizeof b, st->wy); lv_label_set_text(y_lbl, b);
     snprintf(b, sizeof b, "%d", (int)st->feed); lv_label_set_text(feed_lbl, b);
     snprintf(b, sizeof b, "S%d", (int)st->spindle); lv_label_set_text(pwr_lbl, b);
-    lv_obj_set_style_bg_color(laser_dot, st->laser_on ? C_AMBER : C_DIM, 0);
-    lv_label_set_text(laser_lbl, st->laser_on ? "Laser włączony" : "Laser wyłączony");
-    lv_obj_set_style_text_color(laser_lbl, st->laser_on ? C_AMBER : C_MUTED, 0);
+    ui_laser_set(laser_dot, laser_lbl, st);
     snprintf(b, sizeof b, "%d%%", st->ov_feed); lv_label_set_text(ov_feed_lbl, b);
     snprintf(b, sizeof b, "%d%%", st->ov_spindle); lv_label_set_text(ov_pwr_lbl, b);
 

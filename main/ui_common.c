@@ -240,6 +240,17 @@ void ui_pill_set(lv_obj_t *pill, const grbl_status_t *st)
     lv_obj_set_style_text_color(pill, fg, 0);
 }
 
+void ui_laser_set(lv_obj_t *dot, lv_obj_t *lbl, const grbl_status_t *st)
+{
+    // A:S/C = wrzeciono włączone = przekaźnik zasilania głowicy zwarty (enable na PA1);
+    // laser świeci dopiero przy S > 0 (z pola FS:).
+    bool powered = !st->stale && st->laser_on;
+    bool firing  = powered && st->spindle > 0.0f;
+    lv_obj_set_style_bg_color(dot, firing ? C_AMBER : powered ? C_BLUE : C_DIM, 0);
+    lv_label_set_text(lbl, firing ? "Laser włączony" : powered ? "Głowica zasilona" : "Laser wyłączony");
+    lv_obj_set_style_text_color(lbl, firing ? C_AMBER : powered ? C_BLUE : C_MUTED, 0);
+}
+
 void ui_fmt_mm(char *buf, size_t n, float v)
 {
     snprintf(buf, n, "%.3f", (double)v);

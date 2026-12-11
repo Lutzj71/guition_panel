@@ -160,6 +160,11 @@ static esp_err_t touch_init(lv_disp_t *disp)
     return ESP_OK;
 }
 
+void board_backlight(bool on)
+{
+    gpio_set_level(LCD_BACKLIGHT_GPIO, on ? 1 : 0);
+}
+
 lv_disp_t *board_init(void)
 {
     // Podświetlenie: zwykły GPIO, zapalane dopiero po inicjalizacji panelu

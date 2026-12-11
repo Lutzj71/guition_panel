@@ -37,6 +37,7 @@ lv_obj_t *ui_button_label(lv_obj_t *btn);
 lv_obj_t *ui_header(lv_obj_t *screen, const char *title, ui_scr_t back_to, lv_obj_t **right);  // rząd 64 px: wstecz + tytuł
 lv_obj_t *ui_pill(lv_obj_t *parent);                             // plakietka stanu
 void ui_pill_set(lv_obj_t *pill, const grbl_status_t *st);
+void ui_laser_set(lv_obj_t *dot, lv_obj_t *lbl, const grbl_status_t *st);  // wiersz stanu lasera
 lv_obj_t *ui_dot(lv_obj_t *parent, int d, lv_color_t color);
 void ui_fmt_mm(char *buf, size_t n, float v);                    // "125.400"
 const char *ui_state_text(const grbl_status_t *st);              // "IDLE", "RUN", "BRAK ŁĄCZA", ...

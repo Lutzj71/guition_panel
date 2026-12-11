@@ -133,6 +133,8 @@ static void fire_cb(lv_event_t *e)
     // więc M5 wykona się nawet przy zerwanym łączu z panelem.
     char b[32];
     grbl_send_line("G1 F100");
+    grbl_send_line("M3 S0");         // M3 zwiera przekaźnik zasilania głowicy (~10 ms bezwładności)
+    grbl_send_line("G4 P0.05");
     snprintf(b, sizeof b, "M3 S%d", FIRE_S);
     grbl_send_line(b);
     snprintf(b, sizeof b, "G4 P%d", FIRE_SEC);

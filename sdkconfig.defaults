@@ -5,7 +5,10 @@ CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
-CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+# Dwie partycje OTA po 4 MB (partitions.csv); nowy obraz musi się sam potwierdzić, inaczej powrót do poprzedniego
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_SPEED_200M=y
@@ -22,6 +25,10 @@ CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
 # Nazwy plików długie (karta SD)
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_MAX_LFN=127
+
+# NIE włączać CONFIG_LCD_DSI_ISR_CACHE_SAFE: wymaga callbacku "transfer zakończony" w IRAM, a esp_lvgl_port
+# ma go w IRAM tylko dla RGB - rejestracja się nie udaje i LVGL staje po pierwszej porcji (górne ~12% ekranu).
+# Skutek bez tej opcji: przy zapisie flasha (OTA) ekran miga - na czas OTA podświetlenie jest gaszone.
 
 # LVGL 8
 CONFIG_LV_COLOR_DEPTH_16=y
