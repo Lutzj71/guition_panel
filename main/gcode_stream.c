@@ -251,6 +251,7 @@ bool gcode_stream_active(void)
 void gcode_stream_dismiss(void)
 {
     ensure_init();
+    if (g.state == GS_ERROR) gcode_stream_stop();       // zadanie po błędzie: zatrzymaj (reset gasi laser) i zamknij
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     if (g.state == GS_DONE || g.state == GS_ABORTED) g.state = GS_IDLE;
     xSemaphoreGive(s_mtx);

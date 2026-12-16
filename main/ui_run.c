@@ -7,6 +7,7 @@
 static lv_obj_t *pill, *sub, *chip_dot, *chip_lbl;
 static lv_obj_t *x_lbl, *y_lbl, *feed_lbl, *pwr_lbl, *laser_dot, *laser_lbl;
 static lv_obj_t *prog_wrap, *prog_bar, *prog_lbl, *time_lbl;
+static lv_obj_t *laser_off_btn;
 static lv_obj_t *ov_feed_lbl, *ov_pwr_lbl, *pause_btn, *pause_lbl, *stop_btn, *msg_lbl;
 static grbl_status_t cur;
 
@@ -30,7 +31,8 @@ static void pause_cb(lv_event_t *e)
     gs_status_t gs;
     gcode_stream_get(&gs);
     bool held = cur.state_id == GRBL_ST_HOLD || cur.state_id == GRBL_ST_DOOR;
-    if (gs.state == GS_RUNNING) gcode_stream_pause();
+    if (gs.state == GS_RUNNING && held) grbl_send_realtime('~');       // wstrzymane po stronie maszyny (M0, drzwi, komputer)
+    else if (gs.state == GS_RUNNING) gcode_stream_pause();
     else if (gs.state == GS_PAUSED) gcode_stream_resume();
     else if (gs.state == GS_DONE || gs.state == GS_ABORTED || gs.state == GS_ERROR) { gcode_stream_dismiss(); ui_goto(SCR_MAIN); }
     else grbl_send_realtime(held ? '~' : '!');       // zadanie z komputera
@@ -43,6 +45,13 @@ static void stop_cb(lv_event_t *e)
     if (gs.state == GS_RUNNING || gs.state == GS_PAUSED || gs.state == GS_ERROR) gcode_stream_stop();
     else if (gs.state == GS_DONE || gs.state == GS_ABORTED) { gcode_stream_dismiss(); ui_goto(SCR_MAIN); }
     else { grbl_send_realtime('!'); grbl_send_realtime((char)0x18); }
+}
+
+// Laser świeci w Hold (np. $63 bit 0 wyłączony): 0x9E (spindle stop override) działa tylko w Hold przy włączonym wrzecionie.
+static void laser_off_cb(lv_event_t *e)
+{
+    grbl_send_realtime((char)0x9E);
+    ui_toast("Wygaszam laser na czas pauzy (wznowienie go przywróci)");
 }
 
 static lv_obj_t *stepper(lv_obj_t *parent, const char *caption, lv_color_t vcol, int down, int up, int reset, lv_obj_t **val)
@@ -127,6 +136,11 @@ lv_obj_t *ui_run_create(void)
     msg_lbl = ui_label(scr, "", ui_f16, C_RED_TXT);
     lv_obj_set_width(msg_lbl, LV_PCT(100));
     lv_label_set_long_mode(msg_lbl, LV_LABEL_LONG_WRAP);
+    laser_off_btn = ui_button(scr, LV_SYMBOL_WARNING "  Laser świeci w pauzie – wygaś", ui_f20, laser_off_cb, NULL);
+    lv_obj_set_width(laser_off_btn, LV_PCT(100));
+    lv_obj_set_height(laser_off_btn, 64);
+    ui_button_danger(laser_off_btn);
+    lv_obj_add_flag(laser_off_btn, LV_OBJ_FLAG_HIDDEN);
 
     stepper(scr, "POSUW", C_TEXT, OV_FEED_DOWN, OV_FEED_UP, OV_FEED_RESET, &ov_feed_lbl);
     stepper(scr, "MOC LASERA", C_AMBER, OV_PWR_DOWN, OV_PWR_UP, OV_PWR_RESET, &ov_pwr_lbl);
@@ -199,7 +213,11 @@ void ui_run_update(const grbl_status_t *st)
     // przycisk pauzy / wznowienia / zamknięcia
     bool held = st->state_id == GRBL_ST_HOLD || st->state_id == GRBL_ST_DOOR;
     const char *t = LV_SYMBOL_PAUSE "  PAUZA";
-    if (gs.state == GS_PAUSED || (gs.state == GS_IDLE && held)) t = LV_SYMBOL_PLAY "  WZNÓW";
+    if (gs.state == GS_PAUSED || ((gs.state == GS_IDLE || gs.state == GS_RUNNING) && held)) t = LV_SYMBOL_PLAY "  WZNÓW";
+    // ostrzeżenie: w pełnym Hold (Hold:0) laser powinien być wygaszony przez maszynę
+    bool lit = !st->stale && held && st->laser_on && st->spindle > 0.5f && !strcmp(st->state, "Hold:0");
+    if (lit) lv_obj_clear_flag(laser_off_btn, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(laser_off_btn, LV_OBJ_FLAG_HIDDEN);
     if (gs.state == GS_DONE || gs.state == GS_ABORTED || gs.state == GS_ERROR) t = LV_SYMBOL_OK "  ZAMKNIJ";
     lv_label_set_text(pause_lbl, t);
 }
