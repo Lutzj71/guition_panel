@@ -13,6 +13,10 @@ void ui_create(lv_disp_t *disp);
 void ui_goto(ui_scr_t id);
 ui_scr_t ui_current(void);
 
+// Wygaszanie ekranu po bezczynności (minuty, 0 = wyłączone); zapis w NVS.
+int ui_blank_minutes(void);
+void ui_blank_set(int minutes);
+
 // Uruchamia edycję ustawienia (ekran SCR_EDIT) - wywołać przed ui_goto(SCR_EDIT).
 void ui_edit_set_target(const set_def_t *d);
 

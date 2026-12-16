@@ -1,6 +1,8 @@
 #include "ui.h"
 
+#include "board.h"
 #include "esp_lvgl_port.h"
+#include "nvs.h"
 #include "esp_timer.h"
 #include "gcode_stream.h"
 #include "ui_common.h"
@@ -66,10 +68,63 @@ static void auto_navigate(const grbl_status_t *st)
     }
 }
 
+// ---- wygaszanie ekranu po bezczynności
+static int s_blank_min = 5;            // 0 = wyłączone
+static bool s_blanked;
+static lv_obj_t *s_cover;              // przezroczysta osłona: dotknięcie budzące ekran nie trafia w przyciski pod spodem
+
+int ui_blank_minutes(void) { return s_blank_min; }
+
+void ui_blank_set(int minutes)
+{
+    s_blank_min = minutes;
+    nvs_handle_t h;
+    if (nvs_open("gp_ui", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_i32(h, "blank_min", minutes);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static void wake(void)
+{
+    if (!s_blanked) return;
+    s_blanked = false;
+    board_backlight(true);
+    lv_disp_trig_activity(NULL);
+    if (s_cover) { lv_obj_del_async(s_cover); s_cover = NULL; }
+}
+
+static void cover_cb(lv_event_t *e)
+{
+    wake();
+}
+
+static void blank(void)
+{
+    s_blanked = true;
+    s_cover = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_cover);
+    lv_obj_set_size(s_cover, LV_PCT(100), LV_PCT(100));
+    lv_obj_add_flag(s_cover, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_cover, cover_cb, LV_EVENT_PRESSED, NULL);
+    board_backlight(false);
+}
+
+// Ekran gaśnie tylko, gdy maszyna stoi i nie ma zadania ani alarmu; zadanie, ruch lub alarm budzą go.
+static void blank_check(const grbl_status_t *st)
+{
+    bool busy = gcode_stream_active() ||
+                (!st->stale && st->state_id != GRBL_ST_IDLE && st->state_id != GRBL_ST_SLEEP && st->state_id != GRBL_ST_UNKNOWN);
+    if (s_blanked) { if (busy) wake(); return; }
+    if (s_blank_min > 0 && !busy && lv_disp_get_inactive_time(NULL) > (uint32_t)s_blank_min * 60000u) blank();
+}
+
 static void tick(lv_timer_t *t)
 {
     grbl_status_t st;
     grbl_link_get_status(&st);
+    blank_check(&st);
     auto_navigate(&st);
     if (s_cur < SCR_COUNT) SCREENS[s_cur].update(&st);
 }
@@ -78,6 +133,12 @@ void ui_create(lv_disp_t *disp)
 {
     lvgl_port_lock(0);
     ui_fonts_init();
+    nvs_handle_t h;
+    if (nvs_open("gp_ui", NVS_READONLY, &h) == ESP_OK) {
+        int32_t v;
+        if (nvs_get_i32(h, "blank_min", &v) == ESP_OK && v >= 0 && v <= 240) s_blank_min = v;
+        nvs_close(h);
+    }
     ui_goto(SCR_MAIN);
     lv_timer_create(tick, 150, NULL);
     lvgl_port_unlock();

@@ -61,6 +61,14 @@ static void panel_row_cb(lv_event_t *e)
         else ui_toast("%s", why);
         break;
     }
+    case 7: {           // wygaszanie ekranu: kolejne dotknięcia przełączają opcje
+        static const int opt[] = {0, 1, 2, 5, 10, 30};
+        int cur_min = ui_blank_minutes(), idx = 0;
+        for (int i = 0; i < 6; i++) if (opt[i] == cur_min) idx = i;
+        ui_blank_set(opt[(idx + 1) % 6]);
+        s_sig = 0;
+        break;
+    }
     case 5: {           // zerowanie liczników – drugie dotknięcie w ciągu 4 s
         static uint32_t armed_at;
         if (!armed_at || lv_tick_elaps(armed_at) > 4000) {
@@ -171,9 +179,13 @@ static void rebuild(void)
     add_value(r, LV_SYMBOL_SAVE, "", false);
     r = make_row("Przywróć z karty", "wysyła tylko różniące się wartości", panel_row_cb, (void *)4);
     add_value(r, LV_SYMBOL_UPLOAD, "", false);
+    char v[32], sub[96];
+    if (ui_blank_minutes() > 0) snprintf(v, sizeof v, "%d min", ui_blank_minutes());
+    else snprintf(v, sizeof v, "wyłączone");
+    r = make_row("Wygaszanie ekranu", "po bezczynności, tylko gdy maszyna stoi · dotknij, aby zmienić", panel_row_cb, (void *)7);
+    add_value(r, v, "", false);
     stats_t ts;
     stats_get(&ts);
-    char v[32], sub[96];
     snprintf(v, sizeof v, "%u h %02u min", (unsigned)(ts.laser_s / 3600), (unsigned)(ts.laser_s / 60 % 60));
     snprintf(sub, sizeof sub, "głowica zasilona %u h %02u min · zadań %u", (unsigned)(ts.head_s / 3600),
              (unsigned)(ts.head_s / 60 % 60), (unsigned)ts.jobs);
@@ -261,7 +273,7 @@ void ui_settings_update(const grbl_status_t *st)
         wifi_mgr_info(&wi);
         stats_t ts;
         stats_get(&ts);
-        sig = sig * 131 + ts.laser_s / 60 + ts.head_s / 60 * 7 + ts.job_s / 60 * 13 + ts.jobs * 17;
+        sig = sig * 131 + (uint32_t)ui_blank_minutes() * 977 + ts.laser_s / 60 + ts.head_s / 60 * 7 + ts.job_s / 60 * 13 + ts.jobs * 17;
         sig = sig * 31 + wi.ready + 2 * wi.connected + 4 * wi.connecting + 8 * sdcard_mounted() + (uint32_t)strlen(wi.ssid) * 16;
     }
     if (sig != s_sig) { s_sig = sig; rebuild(); }
