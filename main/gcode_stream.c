@@ -68,6 +68,39 @@ static void finish(gs_state_t st, const char *msg)
     xSemaphoreGive(s_mtx);
 }
 
+static bool s_need_reset;      // łącze padło w trakcie zadania: po powrocie trzeba wysłać reset i M5
+
+// Przerywa zadanie z powodu zdarzenia po stronie maszyny lub łącza. Reset (po '!') gasi laser i czyści bufor planera.
+static void fail(const char *msg, bool reset)
+{
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    clock_tick();
+    if (g.state == GS_RUNNING || g.state == GS_PAUSED) {
+        g.state = GS_ERROR;
+        g.error = 0;
+        strncpy(g.message, msg, sizeof g.message - 1);
+    }
+    s_qh = s_qn = s_inflight = 0;       // po resecie odpowiedzi na linie w locie już nie przyjdą
+    xSemaphoreGive(s_mtx);
+    if (reset) {
+        grbl_send_realtime('!');
+        vTaskDelay(pdMS_TO_TICKS(80));
+        grbl_send_realtime((char)0x18);
+    }
+}
+
+// Zwraca powód przerwania zadania albo NULL. Wywoływane z zadania strumieniującego co ~100 ms.
+static const char *safety_check(bool *reset)
+{
+    grbl_status_t gs;
+    grbl_link_get_status(&gs);
+    *reset = true;
+    if (gs.stale) { s_need_reset = true; return "Utrata łączności z maszyną – zadanie przerwane"; }
+    if (gs.state_id == GRBL_ST_ALARM) return "Alarm maszyny – zadanie przerwane";
+    if (gs.mpg == 0) { *reset = false; return "Sterowanie przejął komputer – zadanie przerwane"; }
+    return NULL;
+}
+
 static void stream_task(void *arg)
 {
     char path[sizeof g.name + 16];
@@ -86,7 +119,27 @@ static void stream_task(void *arg)
         xSemaphoreGive(s_mtx);
 
         if (s_abort || st == GS_ABORTED) break;
-        if (st == GS_ERROR) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)); continue; }
+        if (st == GS_RUNNING || st == GS_PAUSED) {
+            bool reset;
+            const char *why = safety_check(&reset);
+            if (why) { fail(why, reset); continue; }
+        }
+        if (st == GS_ERROR) {
+            if (s_need_reset) {          // łącze wróciło: maszyna mogła dalej palić z bufora - reset i M5
+                grbl_status_t gs;
+                grbl_link_get_status(&gs);
+                if (!gs.stale) {
+                    s_need_reset = false;
+                    grbl_send_realtime('!');
+                    vTaskDelay(pdMS_TO_TICKS(80));
+                    grbl_send_realtime((char)0x18);
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                    grbl_send_line("M5");
+                }
+            }
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+            continue;
+        }
         if (st == GS_PAUSED) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50)); continue; }
 
         if (!have && !eof) {
@@ -169,6 +222,7 @@ bool gcode_stream_start(const char *name, const char **why)
     s_last_us = esp_timer_get_time();
     s_qh = s_qn = s_inflight = 0;
     s_abort = false;
+    s_need_reset = false;
     xSemaphoreGive(s_mtx);
 
     if (xTaskCreate(stream_task, "gcode", 6144, NULL, 5, &s_task) != pdPASS) {

@@ -6,6 +6,7 @@
 #include "gcode_scan.h"
 #include "gcode_stream.h"
 #include "sdcard.h"
+#include "settings.h"
 #include "ui_common.h"
 #include "wifi_mgr.h"
 
@@ -36,8 +37,9 @@ static void cancel_cb(lv_event_t *e) { close_modal(); }
 static void start_cb(lv_event_t *e)
 {
     const char *why = NULL;
-    char name[SD_PATH_MAX];
-    strcpy(name, chosen);
+    preview_t pv;
+    preview_get(&pv);
+    if (pv.state == PV_DONE && pv.long_lines) { ui_toast("Plik ma linie dłuższe niż 110 znaków – popraw plik"); return; }
     close_modal();
     if (gcode_stream_start(chosen, &why)) ui_goto(SCR_RUN);
     else ui_toast("%s", why ? why : "Nie można uruchomić");
@@ -82,7 +84,7 @@ static void modal_refresh(void)
     if (!modal) return;
     preview_t p;
     preview_get(&p);
-    char b[200], t[24];
+    char b[640], t[24];
     if (p.state == PV_RUNNING) {
         snprintf(b, sizeof b, "Analizuję plik… %d%%", p.percent);
         lv_label_set_text(m_info, b);
@@ -120,6 +122,16 @@ static void modal_refresh(void)
         snprintf(w, sizeof w, "%u linii dłuższych niż 110 znaków – zadanie zostanie przerwane!\n", (unsigned)p.long_lines);
         strcat(b, w);
     }
+    // ostrzeżenia o ustawieniach maszyny (z pamięci podręcznej $$)
+    float v;
+    if (settings_get_id(32, &v) && (int)v != 1)
+        strcat(b, "Tryb lasera ($32) wyłączony – laser nie gaśnie na przejazdach!\n");
+    if (settings_get_id(22, &v) && !((int)v & 1))
+        strcat(b, "Bazowanie wyłączone ($22) – pozycja maszyny nie jest zweryfikowana.\n");
+    if (cur.ov_feed != 100 || cur.ov_spindle != 100)
+        strcat(b, "Korekta posuwu lub mocy różna od 100% – sprawdź przed startem.\n");
+    if (cur.stale || cur.mpg == 0)
+        strcat(b, "Brak łączności z maszyną lub steruje komputer – start będzie odrzucony.\n");
     lv_label_set_text(m_warn, b);
 }
 
