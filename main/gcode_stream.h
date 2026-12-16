@@ -14,6 +14,8 @@ typedef struct {
     char name[SD_PATH_MAX];   // ścieżka względem karty
     uint32_t bytes_total, bytes_done;
     uint32_t lines_sent, lines_acked;
+    uint32_t elapsed_s;     // czas pracy bez pauz
+    int32_t eta_s;          // szacowany pozostały czas, -1 = jeszcze nie wiadomo
     int error;              // numer błędu grblHAL przy GS_ERROR
     char error_line[96];    // linia, która go wywołała
     char message[64];       // opis problemu po stronie panelu (np. za długa linia)

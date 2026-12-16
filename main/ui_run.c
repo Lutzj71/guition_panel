@@ -6,13 +6,19 @@
 
 static lv_obj_t *pill, *sub, *chip_dot, *chip_lbl;
 static lv_obj_t *x_lbl, *y_lbl, *feed_lbl, *pwr_lbl, *laser_dot, *laser_lbl;
-static lv_obj_t *prog_wrap, *prog_bar, *prog_lbl;
+static lv_obj_t *prog_wrap, *prog_bar, *prog_lbl, *time_lbl;
 static lv_obj_t *ov_feed_lbl, *ov_pwr_lbl, *pause_btn, *pause_lbl, *stop_btn, *msg_lbl;
 static grbl_status_t cur;
 
 // korekty czasu rzeczywistego grblHAL
 enum { OV_FEED_RESET = 0x90, OV_FEED_UP = 0x91, OV_FEED_DOWN = 0x92,
        OV_PWR_RESET = 0x99, OV_PWR_UP = 0x9A, OV_PWR_DOWN = 0x9B };
+
+static void fmt_hms(char *b, size_t n, uint32_t s)
+{
+    if (s >= 3600) snprintf(b, n, "%u:%02u:%02u", (unsigned)(s / 3600), (unsigned)(s / 60 % 60), (unsigned)(s % 60));
+    else snprintf(b, n, "%u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
+}
 
 static void ov_cb(lv_event_t *e)
 {
@@ -103,6 +109,7 @@ lv_obj_t *ui_run_create(void)
     lv_bar_set_range(prog_bar, 0, 1000);
     lv_obj_set_style_bg_color(prog_bar, C_BTN2, LV_PART_MAIN);
     lv_obj_set_style_bg_color(prog_bar, C_AMBER, LV_PART_INDICATOR);
+    time_lbl = ui_label(prog_wrap, "", ui_f20, C_TEXT);
     lv_obj_add_flag(prog_wrap, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *vals = ui_row(card, 0);
@@ -171,6 +178,12 @@ void ui_run_update(const grbl_status_t *st)
         snprintf(b, sizeof b, "%d.%d%% · linie %u/%u%s", permille / 10, permille % 10,
                  (unsigned)gs.lines_acked, (unsigned)gs.lines_sent, tag);
         lv_label_set_text(prog_lbl, b);
+        char e[16], r[16];
+        fmt_hms(e, sizeof e, gs.elapsed_s);
+        if (gs.eta_s >= 0) { fmt_hms(r, sizeof r, (uint32_t)gs.eta_s); snprintf(b, sizeof b, "Upłynęło %s · pozostało ~%s", e, r); }
+        else snprintf(b, sizeof b, "Upłynęło %s · pozostały czas: liczę…", e);
+        if (gs.state == GS_DONE) snprintf(b, sizeof b, "Zakończono w %s", e);
+        lv_label_set_text(time_lbl, b);
     } else {
         lv_obj_add_flag(prog_wrap, LV_OBJ_FLAG_HIDDEN);
     }

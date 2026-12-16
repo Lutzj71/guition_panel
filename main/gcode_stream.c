@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "esp_timer.h"
 #include "gcode_scan.h"
 #include "grbl_link.h"
 #include "sdcard.h"
@@ -20,6 +21,15 @@ static gs_status_t g;
 static SemaphoreHandle_t s_mtx;
 static TaskHandle_t s_task;
 static volatile bool s_abort;
+static int64_t s_run_us, s_last_us;     // czas w stanie RUNNING (bez pauz), ostatni odczyt zegara
+
+// Dolicza czas, jaki upłynął w stanie RUNNING. Wywoływać z muteksem przed każdą zmianą g.state.
+static void clock_tick(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (g.state == GS_RUNNING) s_run_us += now - s_last_us;
+    s_last_us = now;
+}
 
 // kolejka linii w locie (do liczenia znaków i raportowania błędnej linii)
 static char s_ql[QCAP][GS_LINE_MAX + 1];
@@ -35,6 +45,7 @@ static void on_resp(bool ok, int err, void *ctx)
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     if (s_qn > 0) {
         if (!ok && (g.state == GS_RUNNING || g.state == GS_PAUSED)) {
+            clock_tick();
             g.state = GS_ERROR;
             g.error = err;
             strncpy(g.error_line, s_ql[s_qh], sizeof g.error_line - 1);
@@ -51,6 +62,7 @@ static void on_resp(bool ok, int err, void *ctx)
 static void finish(gs_state_t st, const char *msg)
 {
     xSemaphoreTake(s_mtx, portMAX_DELAY);
+    clock_tick();
     if (g.state != GS_ERROR && g.state != GS_ABORTED) g.state = st;
     if (msg) strncpy(g.message, msg, sizeof g.message - 1);
     xSemaphoreGive(s_mtx);
@@ -152,6 +164,9 @@ bool gcode_stream_start(const char *name, const char **why)
     strncpy(g.name, name, sizeof g.name - 1);
     g.bytes_total = (uint32_t)sb.st_size;
     g.state = GS_RUNNING;
+    g.eta_s = -1;
+    s_run_us = 0;
+    s_last_us = esp_timer_get_time();
     s_qh = s_qn = s_inflight = 0;
     s_abort = false;
     xSemaphoreGive(s_mtx);
@@ -169,6 +184,7 @@ void gcode_stream_pause(void)
     ensure_init();
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     bool run = g.state == GS_RUNNING;
+    clock_tick();
     if (run) g.state = GS_PAUSED;
     xSemaphoreGive(s_mtx);
     if (run) grbl_send_realtime('!');
@@ -179,6 +195,7 @@ void gcode_stream_resume(void)
     ensure_init();
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     bool paused = g.state == GS_PAUSED;
+    clock_tick();
     if (paused) g.state = GS_RUNNING;
     xSemaphoreGive(s_mtx);
     if (paused) { grbl_send_realtime('~'); if (s_task) xTaskNotifyGive(s_task); }
@@ -189,6 +206,7 @@ void gcode_stream_stop(void)
     ensure_init();
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     bool act = g.state == GS_RUNNING || g.state == GS_PAUSED || g.state == GS_ERROR;
+    clock_tick();
     if (act) g.state = GS_ABORTED;
     s_abort = true;
     xSemaphoreGive(s_mtx);
@@ -203,8 +221,22 @@ void gcode_stream_get(gs_status_t *out)
 {
     ensure_init();
     xSemaphoreTake(s_mtx, portMAX_DELAY);
+    clock_tick();
     *out = g;
     xSemaphoreGive(s_mtx);
+    out->elapsed_s = (uint32_t)(s_run_us / 1000000);
+    out->eta_s = -1;
+    if (out->state == GS_RUNNING || out->state == GS_PAUSED) {
+        float frac = out->bytes_total ? (float)out->bytes_done / out->bytes_total : 0;
+        if (frac >= 0.02f && out->elapsed_s >= 10) {
+            out->eta_s = (int32_t)(out->elapsed_s * (1.0f - frac) / frac);       // z dotychczasowego tempa
+        } else {
+            preview_t pv;                                                          // szacunek z analizy pliku
+            preview_get(&pv);
+            if (pv.state == PV_DONE && !strcmp(pv.name, out->name) && pv.time_s > 0)
+                out->eta_s = (int32_t)(pv.time_s * (1.0f - frac));
+        }
+    } else if (out->state == GS_DONE) out->eta_s = 0;
 }
 
 bool gcode_stream_active(void)
