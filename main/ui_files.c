@@ -14,7 +14,8 @@
 static sd_file_t *files;          // w pamięci stałej, żeby nie obciążać stosu LVGL
 static int nfiles;
 static lv_obj_t *list, *info_lbl, *modal;
-static lv_obj_t *m_info, *m_warn, *m_frame_lbl;
+static lv_obj_t *m_info, *m_warn, *m_frame_lbl, *m_thumb;
+static lv_img_dsc_t m_img;
 static int m_shown;      // czy wyniki analizy już wstawiono do okna
 static char chosen[SD_PATH_MAX];  // wybrany plik: ścieżka względem karty
 static char cwd[SD_PATH_MAX];     // bieżący katalog względem karty ("" = główny)
@@ -98,6 +99,20 @@ static void modal_refresh(void)
     else
         snprintf(b, sizeof b, "Plik nie zawiera ruchów w XY (linii: %u)", (unsigned)p.lines);
     lv_label_set_text(m_info, b);
+    const uint8_t *bmp = preview_bitmap();
+    if (bmp && p.has_burn) {
+        memset(&m_img, 0, sizeof m_img);
+        m_img.header.cf = LV_IMG_CF_ALPHA_8BIT;
+        m_img.header.w = PV_W;
+        m_img.header.h = PV_H;
+        m_img.data_size = PV_W * PV_H;
+        m_img.data = bmp;
+        lv_obj_t *im = lv_img_create(m_thumb);
+        lv_img_set_src(im, &m_img);
+        lv_obj_set_style_img_recolor(im, C_AMBER, 0);
+        lv_obj_set_style_img_recolor_opa(im, LV_OPA_COVER, 0);
+        lv_obj_clear_flag(m_thumb, LV_OBJ_FLAG_HIDDEN);
+    }
     b[0] = 0;
     if (p.relative) strcat(b, "Plik używa G91 (ruchy względne) – wymiary mogą być niedokładne.\n");
     if (p.long_lines) {
@@ -156,6 +171,16 @@ static void entry_cb(lv_event_t *e)
     m_info = ui_label(box, "Analizuję plik…", ui_f16, C_TEXT);
     lv_obj_set_width(m_info, LV_PCT(100));
     lv_label_set_long_mode(m_info, LV_LABEL_LONG_WRAP);
+    m_thumb = lv_obj_create(box);
+    lv_obj_remove_style_all(m_thumb);
+    lv_obj_set_size(m_thumb, LV_PCT(100), PV_H + 8);
+    lv_obj_set_style_bg_color(m_thumb, C_BTN, 0);
+    lv_obj_set_style_bg_opa(m_thumb, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(m_thumb, 12, 0);
+    lv_obj_set_flex_flow(m_thumb, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(m_thumb, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(m_thumb, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(m_thumb, LV_OBJ_FLAG_HIDDEN);
     m_warn = ui_label(box, "", ui_f16, C_RED_TXT);
     lv_obj_set_width(m_warn, LV_PCT(100));
     lv_label_set_long_mode(m_warn, LV_LABEL_LONG_WRAP);

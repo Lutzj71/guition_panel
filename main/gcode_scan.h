@@ -54,6 +54,11 @@ typedef struct {
     float burn_mm, rapid_mm;
 } preview_t;
 
+#define PV_W 256
+#define PV_H 256
+// Miniatura ścieżki wypalania: PV_W x PV_H, 8 bit alfa (jasność ~ moc S), Y do góry = góra obrazu. NULL gdy brak.
+const uint8_t *preview_bitmap(void);
+
 bool preview_start(const char *name);   // ścieżka względem karty; false gdy karta/zadanie zajęte
 void preview_cancel(void);
 void preview_get(preview_t *out);
