@@ -149,6 +149,12 @@ $('b-b').onclick = async () => {
   if (await run('b', 'POST', () => '/board', 'Przesyłanie do panelu…', null)) { $('b-b').disabled = true; bpoll(); }
 };
 
+// BUILD działającej płyty: $I działa tylko, gdy sterowanie ma panel (MPG), inaczej płyta odpowiada error:78
+let curBuild = '', mpgNow = -1;
+function showCur() {
+  $('b-cur').textContent = curBuild || (mpgNow == 1 ? 'odczyt…' : 'dostępne, gdy steruje panel (MPG)');
+}
+
 async function bpoll() {
   try {
     const j = await (await fetch('/board/status')).json();
@@ -158,8 +164,9 @@ async function bpoll() {
     bar('b', busy && j.total ? j.sent / j.total : null);
     $('b-old').textContent = j.old || '–';
     $('b-new').textContent = j.new || '–';
-    $('b-cur').textContent = j.cur || (j.state == 1 ? '–' : 'odczyt…');
-    if (!j.cur && !busy) setTimeout(bpoll, 4000);     // płyta odpytywana w tle po pierwszym odczycie strony
+    curBuild = j.cur || '';
+    showCur();
+    if (!curBuild && mpgNow == 1 && !busy) setTimeout(bpoll, 4000);   // odczyt $I w tle po pierwszym zapytaniu
     $('b-b').disabled = busy;
     if (busy) setTimeout(bpoll, 1000);
   } catch (e) { setTimeout(bpoll, 2000); }
@@ -178,6 +185,7 @@ async function spoll() {
       pill.className = 'pill ' + (STATES[base] || '');
     }
     $('ver').textContent = j.ver;
+    if (mpgNow != j.mpg) { const was = mpgNow; mpgNow = j.mpg; showCur(); if (j.mpg == 1 && !curBuild && was != 1) bpoll(); }
     $('sd').textContent = j.sd ? 'włożona' : 'brak';
     $('sd').style.color = j.sd ? '' : 'var(--red-txt)';
   } catch (e) {

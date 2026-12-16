@@ -449,7 +449,7 @@ void bu_refresh_build(void)
     if (s_cur_try_us && now - s_cur_try_us < 15000000LL) return;
     grbl_status_t st;
     grbl_link_get_status(&st);
-    if (st.stale || (st.state_id != GRBL_ST_IDLE && st.state_id != GRBL_ST_ALARM)) return;
+    if (st.stale || st.mpg != 1 || (st.state_id != GRBL_ST_IDLE && st.state_id != GRBL_ST_ALARM)) return;
     s_cur_try_us = now;
     TaskHandle_t h = NULL;
     if (xTaskCreate(cur_task, "bu_cur", 4096, NULL, 4, &h) == pdPASS) s_task = h;
