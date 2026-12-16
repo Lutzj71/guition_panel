@@ -29,6 +29,8 @@ static SemaphoreHandle_t s_mtx, s_tx_mtx;
 // Tryb surowy (YMODEM): odpytywanie wstrzymane, grbl_send_* blokowane, odebrane bajty idą do s_raw_rx.
 static volatile bool s_raw;
 static StreamBufferHandle_t s_raw_rx;
+static volatile int64_t s_raw_t0;   // chwila ostatniego zapisu w trybie surowym (do logu opóźnień odpowiedzi)
+static volatile int s_raw_log;      // ile bajtów odebranych od ostatniego zapisu już zalogowano
 
 static grbl_resp_cb_t s_resp_cb[MAX_CB]; static void *s_resp_ctx[MAX_CB]; static int s_resp_n;
 static grbl_line_cb_t s_line_cb[MAX_CB]; static void *s_line_ctx[MAX_CB]; static int s_line_n;
@@ -162,7 +164,11 @@ static void rx_task(void *arg)
     for (;;) {
         if (uart_read_bytes(GRBL_UART_NUM, &b, 1, pdMS_TO_TICKS(50)) != 1) continue;
         if (s_raw) {
-            xStreamBufferSend(s_raw_rx, &b, 1, 0);
+            size_t sent = xStreamBufferSend(s_raw_rx, &b, 1, 0);
+            if (s_raw_log < 24) {      // diagnostyka YMODEM: co i kiedy płyta odpowiada po naszym pakiecie
+                s_raw_log++;
+                ESP_LOGI(TAG, "raw rx +%d ms: 0x%02x%s", (int)((esp_timer_get_time() - s_raw_t0) / 1000), b, sent ? "" : " (bufor pełny!)");
+            }
             n = 0;
             continue;
         }
@@ -293,6 +299,9 @@ bool grbl_raw_active(void) { return s_raw; }
 bool grbl_raw_write(const void *buf, size_t n)
 {
     if (!s_raw) return false;
+    s_raw_t0 = esp_timer_get_time();
+    s_raw_log = 0;
+    ESP_LOGI(TAG, "raw tx: %u B (pierwszy bajt 0x%02x)", (unsigned)n, ((const uint8_t *)buf)[0]);
     return uart_write_bytes(GRBL_UART_NUM, buf, n) == (int)n;
 }
 
