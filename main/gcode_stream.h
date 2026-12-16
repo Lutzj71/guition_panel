@@ -23,6 +23,18 @@ typedef struct {
 
 // Plik na karcie: ścieżka względem karty ("plik.nc" lub "katalog/plik.nc"). Zwraca false i wpisuje powód do *why przy odmowie.
 bool gcode_stream_start(const char *name, const char **why);
+
+// Wznowienie przerwanego zadania: stan zapisany w pamięci (NVS) przy pauzie, błędzie, stopie i co kilkanaście sekund.
+typedef struct {
+    bool valid;
+    char name[SD_PATH_MAX];
+    uint32_t line;          // numer linii pliku (od 1), od której wznowić
+    uint32_t size;          // rozmiar pliku w chwili zapisu
+} gs_resume_t;
+bool gcode_stream_resume_info(gs_resume_t *out);
+void gcode_stream_resume_forget(void);
+// Odtwarza stan modalny z początku pliku, jedzie na pozycję (laser wyłączony) i dosyła resztę od zapisanej linii.
+bool gcode_stream_resume_job(const char **why);
 void gcode_stream_pause(void);
 void gcode_stream_resume(void);
 void gcode_stream_stop(void);          // feed hold + reset (wyłącza laser)

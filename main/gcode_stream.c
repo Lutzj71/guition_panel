@@ -11,6 +11,7 @@
 #include "esp_timer.h"
 #include "gcode_scan.h"
 #include "grbl_link.h"
+#include "nvs.h"
 #include "sdcard.h"
 
 #define RX_WINDOW  120      // bajtów w locie (bufor RX grblHAL jest większy; zapas na znaki czasu rzeczywistego)
@@ -33,7 +34,80 @@ static void clock_tick(void)
 
 // kolejka linii w locie (do liczenia znaków i raportowania błędnej linii)
 static char s_ql[QCAP][GS_LINE_MAX + 1];
+static uint32_t s_qno[QCAP];      // numer linii w pliku (0 = linia dosłana przez panel, np. wstęp wznowienia)
+static bool s_qmv[QCAP];          // linia wykonuje ruch (tworzy blok planera)
 static int s_qh, s_qn, s_inflight;
+
+// ostatnio potwierdzone ("ok") linie pliku - do wyznaczenia punktu wznowienia
+#define RING 128
+static struct { uint32_t line; bool moves; } s_ring[RING];
+static int s_ring_n, s_ring_h;
+static uint32_t s_err_line;       // linia, na którą maszyna odpowiedziała error:n
+static uint32_t s_start_line = 1; // od której linii pliku zaczęto zadanie
+static bool s_frozen;             // po przerwaniu zadania zapis wznowienia nie jest już aktualizowany (planer pusty po resecie)
+
+// ---- zapis stanu wznowienia w NVS
+static gs_resume_t s_rec;
+static bool s_rec_loaded;
+
+static void rec_load(void)
+{
+    if (s_rec_loaded) return;
+    s_rec_loaded = true;
+    nvs_handle_t h;
+    if (nvs_open("gp_job", NVS_READONLY, &h) != ESP_OK) return;
+    size_t n = sizeof s_rec;
+    if (nvs_get_blob(h, "rec", &s_rec, &n) != ESP_OK || n != sizeof s_rec) memset(&s_rec, 0, sizeof s_rec);
+    nvs_close(h);
+}
+
+static void rec_store(const gs_resume_t *r)
+{
+    s_rec = *r;
+    nvs_handle_t h;
+    if (nvs_open("gp_job", NVS_READWRITE, &h) != ESP_OK) return;
+    if (r->valid) nvs_set_blob(h, "rec", r, sizeof *r);
+    else nvs_erase_key(h, "rec");
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+// Linia, od której trzeba wznowić (z muteksem). Bloki planera nie wykonane = `used` ostatnich linii z ruchem.
+static uint32_t resume_line_locked(void)
+{
+    grbl_status_t gs;
+    grbl_link_get_status(&gs);
+    int used = gs.bf_used >= 0 ? gs.bf_used : 100;     // bez pola Bf: zakładamy pełny planer
+    uint32_t line = s_start_line;
+    if (s_ring_n > 0) {
+        int newest = (s_ring_h + RING - 1) % RING;
+        line = s_ring[newest].line + 1;                 // wszystko wykonane
+        int moves = 0;
+        for (int i = 0; i < s_ring_n; i++) {
+            int idx = (s_ring_h + RING - 1 - i) % RING;
+            if (s_ring[idx].moves && ++moves <= used) line = s_ring[idx].line;
+            else if (moves > used) break;
+        }
+    }
+    if (s_err_line && s_err_line < line) line = s_err_line;
+    return line;
+}
+
+// Zapisuje punkt wznowienia (nie wołać z muteksem). Pomija zadania, które nie ruszyły z linii 1.
+static void save_resume(void)
+{
+    if (s_frozen) return;
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    gs_resume_t r;
+    memset(&r, 0, sizeof r);
+    r.line = resume_line_locked();
+    strncpy(r.name, g.name, sizeof r.name - 1);
+    r.size = g.bytes_total;
+    r.valid = g.name[0] && r.line > 1;
+    xSemaphoreGive(s_mtx);
+    if (r.valid && (!s_rec.valid || s_rec.line != r.line || strcmp(s_rec.name, r.name)))
+        rec_store(&r);
+}
 
 static void ensure_init(void)
 {
@@ -49,6 +123,12 @@ static void on_resp(bool ok, int err, void *ctx)
             g.state = GS_ERROR;
             g.error = err;
             strncpy(g.error_line, s_ql[s_qh], sizeof g.error_line - 1);
+            s_err_line = s_qno[s_qh];
+        } else if (ok && s_qno[s_qh]) {
+            s_ring[s_ring_h].line = s_qno[s_qh];
+            s_ring[s_ring_h].moves = s_qmv[s_qh];
+            s_ring_h = (s_ring_h + 1) % RING;
+            if (s_ring_n < RING) s_ring_n++;
         }
         s_inflight -= (int)strlen(s_ql[s_qh]) + 1;
         s_qh = (s_qh + 1) % QCAP;
@@ -65,7 +145,9 @@ static void finish(gs_state_t st, const char *msg)
     clock_tick();
     if (g.state != GS_ERROR && g.state != GS_ABORTED) g.state = st;
     if (msg) strncpy(g.message, msg, sizeof g.message - 1);
+    bool done = g.state == GS_DONE;
     xSemaphoreGive(s_mtx);
+    if (done && s_rec.valid) { gs_resume_t none = {0}; rec_store(&none); }
 }
 
 static bool s_need_reset;      // łącze padło w trakcie zadania: po powrocie trzeba wysłać reset i M5
@@ -73,6 +155,8 @@ static bool s_need_reset;      // łącze padło w trakcie zadania: po powrocie 
 // Przerywa zadanie z powodu zdarzenia po stronie maszyny lub łącza. Reset (po '!') gasi laser i czyści bufor planera.
 static void fail(const char *msg, bool reset)
 {
+    save_resume();
+    s_frozen = true;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     clock_tick();
     if (g.state == GS_RUNNING || g.state == GS_PAUSED) {
@@ -112,6 +196,34 @@ static void stream_task(void *arg)
     char raw[256], cl[GS_LINE_MAX + 1];
     bool have = false, eof = false;
     int len = 0;
+    uint32_t lineno = 0, cur_no = 0;      // numer ostatnio przeczytanej linii pliku / linii oczekującej na wysłanie
+    bool cur_mv = false;
+    gc_state_t ss;                        // stan modalny na początku następnej linii (do oznaczania linii z ruchem)
+    gc_move_t mv;
+    gc_init(&ss);
+    char pre[6][GS_LINE_MAX + 1];
+    int npre = 0, ipre = 0;
+    int64_t t_save = esp_timer_get_time();
+
+    if (s_start_line > 1) {
+        // wznowienie: odtwórz stan modalny z linii poprzedzających punkt wznowienia
+        while (lineno + 1 < s_start_line && fgets(raw, sizeof raw, f)) {
+            if (s_abort) break;
+            if (strchr(raw, '\n') || feof(f)) lineno++;
+            if (raw[0] == '%') continue;
+            if (gc_clean_line(raw, cl, GS_LINE_MAX) > 0) gc_apply(&ss, cl, &mv);
+        }
+        xSemaphoreTake(s_mtx, portMAX_DELAY);
+        g.bytes_done = (uint32_t)ftell(f);
+        xSemaphoreGive(s_mtx);
+        snprintf(pre[npre++], sizeof pre[0], "G90 G21");
+        snprintf(pre[npre++], sizeof pre[0], "G0 X%.3f Y%.3f", (double)ss.x, (double)ss.y);
+        if (ss.spindle) snprintf(pre[npre++], sizeof pre[0], "M%d S%g", ss.spindle, (double)ss.s);
+        if (ss.motion >= 1) snprintf(pre[npre++], sizeof pre[0], "G1 X%.3f Y%.3f F%g", (double)ss.x, (double)ss.y,
+                                     (double)(ss.feed > 0 ? ss.feed : 1000));
+        if (!ss.metric) snprintf(pre[npre++], sizeof pre[0], "G20");
+        if (!ss.absolute) snprintf(pre[npre++], sizeof pre[0], "G91");
+    }
 
     for (;;) {
         xSemaphoreTake(s_mtx, portMAX_DELAY);
@@ -142,6 +254,15 @@ static void stream_task(void *arg)
         }
         if (st == GS_PAUSED) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50)); continue; }
 
+        if (st == GS_RUNNING && esp_timer_get_time() - t_save > 15000000LL) { t_save = esp_timer_get_time(); save_resume(); }
+
+        if (!have && !eof && ipre < npre) {
+            strcpy(cl, pre[ipre++]);
+            len = (int)strlen(cl);
+            cur_no = 0;
+            cur_mv = false;
+            have = true;
+        }
         if (!have && !eof) {
             if (!fgets(raw, sizeof raw, f)) {
                 // błąd odczytu (np. wyjęta karta) to nie koniec pliku - nie wolno zgłosić "ukończono"
@@ -152,10 +273,14 @@ static void stream_task(void *arg)
                 xSemaphoreTake(s_mtx, portMAX_DELAY);
                 g.bytes_done = (uint32_t)ftell(f);
                 xSemaphoreGive(s_mtx);
+                if (strchr(raw, '\n') || feof(f)) lineno++;
                 if (raw[0] == '%') continue;
                 len = gc_clean_line(raw, cl, GS_LINE_MAX);
                 if (len < 0) { finish(GS_ERROR, "linia dłuższa niż 110 znaków"); continue; }
                 if (len == 0) continue;
+                gc_apply(&ss, cl, &mv);
+                cur_no = lineno;
+                cur_mv = mv.is_move;
                 have = true;
             }
         }
@@ -174,7 +299,10 @@ static void stream_task(void *arg)
         xSemaphoreTake(s_mtx, portMAX_DELAY);
         bool room = (s_inflight + len + 1 <= RX_WINDOW) && (s_qn < QCAP);
         if (room) {
-            strcpy(s_ql[(s_qh + s_qn) % QCAP], cl);
+            int qi = (s_qh + s_qn) % QCAP;
+            strcpy(s_ql[qi], cl);
+            s_qno[qi] = cur_no;
+            s_qmv[qi] = cur_mv;
             s_qn++;
             s_inflight += len + 1;
             g.lines_sent++;
@@ -190,7 +318,7 @@ static void stream_task(void *arg)
     vTaskDelete(NULL);
 }
 
-bool gcode_stream_start(const char *name, const char **why)
+static bool start_job(const char *name, uint32_t from_line, const char **why)
 {
     ensure_init();
     static bool reg;
@@ -221,9 +349,15 @@ bool gcode_stream_start(const char *name, const char **why)
     s_run_us = 0;
     s_last_us = esp_timer_get_time();
     s_qh = s_qn = s_inflight = 0;
+    s_ring_n = s_ring_h = 0;
+    s_err_line = 0;
+    s_frozen = false;
+    s_start_line = from_line ? from_line : 1;
     s_abort = false;
     s_need_reset = false;
     xSemaphoreGive(s_mtx);
+    rec_load();
+    if (from_line <= 1 && s_rec.valid) { gs_resume_t none = {0}; rec_store(&none); }     // nowe zadanie zastępuje stary zapis
 
     if (xTaskCreate(stream_task, "gcode", 6144, NULL, 5, &s_task) != pdPASS) {
         g.state = GS_IDLE;
@@ -231,6 +365,40 @@ bool gcode_stream_start(const char *name, const char **why)
         return false;
     }
     return true;
+}
+
+bool gcode_stream_start(const char *name, const char **why)
+{
+    return start_job(name, 1, why);
+}
+
+bool gcode_stream_resume_info(gs_resume_t *out)
+{
+    ensure_init();
+    rec_load();
+    *out = s_rec;
+    return s_rec.valid;
+}
+
+void gcode_stream_resume_forget(void)
+{
+    ensure_init();
+    rec_load();
+    if (s_rec.valid) { gs_resume_t none = {0}; rec_store(&none); }
+}
+
+bool gcode_stream_resume_job(const char **why)
+{
+    const char *dummy;
+    if (!why) why = &dummy;
+    gs_resume_t r;
+    if (!gcode_stream_resume_info(&r)) { *why = "Brak zapisanego zadania"; return false; }
+    char path[SD_PATH_MAX + 16];
+    struct stat sb;
+    snprintf(path, sizeof path, SD_MOUNT_POINT "/%.*s", SD_PATH_MAX - 1, r.name);
+    if (stat(path, &sb) != 0) { *why = "Nie znaleziono pliku zadania"; return false; }
+    if ((uint32_t)sb.st_size != r.size) { *why = "Plik zmienił się od przerwania"; return false; }
+    return start_job(r.name, r.line, why);
 }
 
 void gcode_stream_pause(void)
@@ -241,7 +409,7 @@ void gcode_stream_pause(void)
     clock_tick();
     if (run) g.state = GS_PAUSED;
     xSemaphoreGive(s_mtx);
-    if (run) grbl_send_realtime('!');
+    if (run) { grbl_send_realtime('!'); save_resume(); }
 }
 
 void gcode_stream_resume(void)
@@ -258,6 +426,11 @@ void gcode_stream_resume(void)
 void gcode_stream_stop(void)
 {
     ensure_init();
+    rec_load();
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    bool had_job = g.state == GS_RUNNING || g.state == GS_PAUSED || g.state == GS_ERROR;
+    xSemaphoreGive(s_mtx);
+    if (had_job) { save_resume(); s_frozen = true; }    // przed resetem: planer jeszcze pokazuje, ile bloków nie wykonano
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     bool act = g.state == GS_RUNNING || g.state == GS_PAUSED || g.state == GS_ERROR;
     clock_tick();

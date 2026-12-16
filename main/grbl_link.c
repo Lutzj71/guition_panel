@@ -20,10 +20,11 @@ static const char *TAG = "grbl";
 #define MAX_CB      4
 #define AUTO_MPG_MS 2500    // po tylu ms bez raportu panel raz przejmuje sterowanie (0x8B)
 
-static grbl_status_t s_st = {.mpg = -1, .ov_feed = 100, .ov_rapid = 100, .ov_spindle = 100};
+static grbl_status_t s_st = {.mpg = -1, .bf_used = -1, .ov_feed = 100, .ov_rapid = 100, .ov_spindle = 100};
 static float s_wco_x, s_wco_y;
 static bool s_wco_known;
 static int64_t s_last_report_us;
+static int s_bf_max;     // największa liczba wolnych bloków planera widziana w raportach = pojemność
 static SemaphoreHandle_t s_mtx, s_tx_mtx;
 // Tryb surowy (YMODEM): odpytywanie wstrzymane, grbl_send_* blokowane, odebrane bajty idą do s_raw_rx.
 static volatile bool s_raw;
@@ -98,6 +99,10 @@ static void parse_status(char *line)
         } else if (!strncmp(tok, "A:", 2)) {
             have_a = true;
             n.laser_on = strchr(tok + 2, 'S') || strchr(tok + 2, 'C');
+        } else if (!strncmp(tok, "Bf:", 3)) {
+            int fr = atoi(tok + 3);
+            if (fr > s_bf_max) s_bf_max = fr;
+            n.bf_used = s_bf_max - fr;
         } else if (!strncmp(tok, "MPG:", 4)) {
             n.mpg = atoi(tok + 4);
         }

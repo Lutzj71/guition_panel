@@ -25,6 +25,7 @@ typedef struct {
     int mpg;               // -1 nieznany, 0 steruje host, 1 steruje panel
     int alarm;             // ostatni ALARM:n, 0 = brak
     int last_error;        // ostatni error:n
+    int bf_used;           // zajęte bloki planera (z pola Bf:), -1 gdy brak
     uint32_t msg_seq;      // zwiększany przy każdym ok / error / ALARM
 } grbl_status_t;
 

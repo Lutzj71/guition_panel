@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 
 #include "gcode_stream.h"
 #include "ui_common.h"
@@ -6,6 +7,7 @@
 static lv_obj_t *pill, *mpg_btn, *mpg_dot, *mpg_lbl;
 static lv_obj_t *x_lbl, *y_lbl, *mach_lbl, *feed_lbl, *pwr_lbl, *laser_dot, *laser_lbl;
 static lv_obj_t *relay_sw;
+static lv_obj_t *resume_row, *resume_lbl;
 
 // Przekaźnik zasilania głowicy: wyjście NOZ płyty (PA1) = spindle enable grblHAL (płyta laser_ctrl).
 // M3 S0 zwiera przekaźnik bez świecenia (tryb lasera $32=1), M5 go puszcza. Stan przełącznika
@@ -40,6 +42,27 @@ static void relay_cb(lv_event_t *e)
     bool on = !cur.laser_on;
     if (!grbl_send_line(on ? RELAY_ON_CMD : RELAY_OFF_CMD)) { ui_toast("Nie udało się wysłać komendy"); return; }
     ui_toast(on ? "Włączam zasilanie głowicy…" : "Wyłączam zasilanie głowicy…");
+}
+
+// Wznowienie przerwanego zadania: pierwsze dotknięcie uzbraja (4 s), drugie startuje.
+static void resume_cb(lv_event_t *e)
+{
+    static uint32_t armed_at;
+    if (!ui_can_command(&cur)) return;
+    if (!armed_at || lv_tick_elaps(armed_at) > 4000) {
+        armed_at = lv_tick_get() | 1;
+        ui_toast("Sprawdź materiał i pozycję zerową (maszyna jedzie na miejsce przerwania z wyłączonym laserem). Dotknij ponownie.");
+        return;
+    }
+    armed_at = 0;
+    const char *why = NULL;
+    if (gcode_stream_resume_job(&why)) ui_goto(SCR_RUN);
+    else ui_toast("%s", why ? why : "Nie można wznowić");
+}
+
+static void forget_cb(lv_event_t *e)
+{
+    gcode_stream_resume_forget();
 }
 
 static void nav_cb(lv_event_t *e)
@@ -133,7 +156,25 @@ lv_obj_t *ui_main_create(void)
     lv_obj_set_style_bg_color(relay_sw, C_MUTED, LV_PART_KNOB);
     lv_obj_set_style_bg_color(relay_sw, C_ON_AMBER, LV_PART_KNOB | LV_STATE_CHECKED);
 
-    // przyciski
+    // przerwane zadanie (widoczne tylko, gdy w pamięci jest zapis wznowienia)
+    resume_row = ui_card(scr);
+    lv_obj_set_style_pad_all(resume_row, 12, 0);
+    lv_obj_set_flex_flow(resume_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(resume_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(resume_row, 10, 0);
+    lv_obj_set_style_border_width(resume_row, 1, 0);
+    lv_obj_set_style_border_color(resume_row, C_AMBER, 0);
+    resume_lbl = ui_label(resume_row, "", ui_f16, C_TEXT);
+    lv_obj_set_flex_grow(resume_lbl, 1);
+    lv_label_set_long_mode(resume_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_t *rbtn = ui_button(resume_row, LV_SYMBOL_PLAY " Wznów", ui_f16, resume_cb, NULL);
+    lv_obj_set_height(rbtn, 56);
+    ui_button_accent(rbtn);
+    lv_obj_t *fbtn = ui_button(resume_row, LV_SYMBOL_CLOSE, ui_f16, forget_cb, NULL);
+    lv_obj_set_size(fbtn, 56, 56);
+    lv_obj_add_flag(resume_row, LV_OBJ_FLAG_HIDDEN);
+
+    // przyciskii
     static lv_coord_t col_dsc[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
     static lv_coord_t row_dsc[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
     lv_obj_t *grid = lv_obj_create(scr);
@@ -170,6 +211,17 @@ void ui_main_update(const grbl_status_t *st)
     lv_label_set_text(feed_lbl, b);
     snprintf(b, sizeof b, "S%d", (int)st->spindle);
     lv_label_set_text(pwr_lbl, b);
+
+    gs_resume_t rr;
+    bool show = gcode_stream_resume_info(&rr) && !gcode_stream_active();
+    if (show) {
+        char t[SD_PATH_MAX + 64];
+        snprintf(t, sizeof t, "Przerwane zadanie: %s\nwznowienie od linii %u", rr.name, (unsigned)rr.line);
+        if (strcmp(lv_label_get_text(resume_lbl), t)) lv_label_set_text(resume_lbl, t);
+        lv_obj_clear_flag(resume_row, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(resume_row, LV_OBJ_FLAG_HIDDEN);
+    }
 
     ui_laser_set(laser_dot, laser_lbl, st);
     if (!st->stale && st->laser_on) lv_obj_add_state(relay_sw, LV_STATE_CHECKED);
