@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "board.c" "grbl_link.c" "log_buf.c" "settings.c" "settings_backup.c" "board_update.c" "gcode_stream.c" "sdcard.c" "gcode_scan.c"
+    SRCS "main.c" "board.c" "grbl_link.c" "log_buf.c" "settings.c" "settings_backup.c" "board_update.c" "gcode_stream.c" "sdcard.c" "gcode_scan.c" "stats.c"
          "wifi_mgr.c" "http_upload.c"
          "ui.c" "ui_common.c" "ui_main.c" "ui_jog.c" "ui_run.c" "ui_alarm.c"
          "ui_settings.c" "ui_files.c" "ui_wifi.c"

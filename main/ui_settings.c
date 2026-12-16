@@ -4,6 +4,7 @@
 
 #include "sdcard.h"
 #include "settings_backup.h"
+#include "stats.h"
 #include "ui_common.h"
 #include "wifi_mgr.h"
 
@@ -58,6 +59,18 @@ static void panel_row_cb(lv_event_t *e)
         const char *why;
         if (sb_start_backup(&why)) ui_toast("Zapisuję kopię ustawień…");
         else ui_toast("%s", why);
+        break;
+    }
+    case 5: {           // zerowanie liczników – drugie dotknięcie w ciągu 4 s
+        static uint32_t armed_at;
+        if (!armed_at || lv_tick_elaps(armed_at) > 4000) {
+            armed_at = lv_tick_get() | 1;
+            ui_toast("Dotknij ponownie, aby wyzerować liczniki pracy");
+            break;
+        }
+        armed_at = 0;
+        stats_reset();
+        s_sig = 0;
         break;
     }
     case 4: {           // przywracanie – drugie dotknięcie w ciągu 4 s potwierdza
@@ -158,6 +171,17 @@ static void rebuild(void)
     add_value(r, LV_SYMBOL_SAVE, "", false);
     r = make_row("Przywróć z karty", "wysyła tylko różniące się wartości", panel_row_cb, (void *)4);
     add_value(r, LV_SYMBOL_UPLOAD, "", false);
+    stats_t ts;
+    stats_get(&ts);
+    char v[32], sub[96];
+    snprintf(v, sizeof v, "%u h %02u min", (unsigned)(ts.laser_s / 3600), (unsigned)(ts.laser_s / 60 % 60));
+    snprintf(sub, sizeof sub, "głowica zasilona %u h %02u min · zadań %u", (unsigned)(ts.head_s / 3600),
+             (unsigned)(ts.head_s / 60 % 60), (unsigned)ts.jobs);
+    r = make_row("Czas świecenia lasera", sub, panel_row_cb, (void *)6);
+    add_value(r, v, "", false);
+    snprintf(v, sizeof v, "%u h %02u min", (unsigned)(ts.job_s / 3600), (unsigned)(ts.job_s / 60 % 60));
+    r = make_row("Czas pracy zadań", "karta SD, bez pauz · dotknij, aby wyzerować liczniki", panel_row_cb, (void *)5);
+    add_value(r, v, "", false);
 }
 
 static void tab_cb(lv_event_t *e)
@@ -235,6 +259,9 @@ void ui_settings_update(const grbl_status_t *st)
     if (s_cat == SC_PANEL) {
         wifi_info_t wi;
         wifi_mgr_info(&wi);
+        stats_t ts;
+        stats_get(&ts);
+        sig = sig * 131 + ts.laser_s / 60 + ts.head_s / 60 * 7 + ts.job_s / 60 * 13 + ts.jobs * 17;
         sig = sig * 31 + wi.ready + 2 * wi.connected + 4 * wi.connecting + 8 * sdcard_mounted() + (uint32_t)strlen(wi.ssid) * 16;
     }
     if (sig != s_sig) { s_sig = sig; rebuild(); }

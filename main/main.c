@@ -9,6 +9,7 @@
 #include "sdcard.h"
 #include "settings.h"
 #include "settings_backup.h"
+#include "stats.h"
 #include "board_update.h"
 #include "ui.h"
 #include "wifi_mgr.h"
@@ -44,6 +45,7 @@ void app_main(void)
         return;
     }
     grbl_link_init();
+    stats_init();
     settings_init();
     sb_init();
     bu_init();
