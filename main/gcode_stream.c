@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "gcode_scan.h"
 #include "grbl_link.h"
 #include "sdcard.h"
 
@@ -45,23 +46,6 @@ static void on_resp(bool ok, int err, void *ctx)
     }
     xSemaphoreGive(s_mtx);
     if (s_task) xTaskNotifyGive(s_task);
-}
-
-// Usuwa komentarze (; oraz (...)) i białe znaki. Zwraca długość albo -1 gdy za długa.
-static int clean_line(const char *in, char *out)
-{
-    int n = 0, depth = 0;
-    for (; *in; in++) {
-        char c = *in;
-        if (depth) { if (c == ')') depth--; continue; }
-        if (c == '(') { depth = 1; continue; }
-        if (c == ';') break;
-        if (isspace((unsigned char)c)) continue;
-        if (n >= GS_LINE_MAX) return -1;
-        out[n++] = (char)toupper((unsigned char)c);
-    }
-    out[n] = 0;
-    return n;
 }
 
 static void finish(gs_state_t st, const char *msg)
@@ -104,7 +88,7 @@ static void stream_task(void *arg)
                 g.bytes_done = (uint32_t)ftell(f);
                 xSemaphoreGive(s_mtx);
                 if (raw[0] == '%') continue;
-                len = clean_line(raw, cl);
+                len = gc_clean_line(raw, cl, GS_LINE_MAX);
                 if (len < 0) { finish(GS_ERROR, "linia dłuższa niż 110 znaków"); continue; }
                 if (len == 0) continue;
                 have = true;

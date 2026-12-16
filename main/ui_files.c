@@ -3,6 +3,7 @@
 
 #include "esp_heap_caps.h"
 
+#include "gcode_scan.h"
 #include "gcode_stream.h"
 #include "sdcard.h"
 #include "ui_common.h"
@@ -13,6 +14,8 @@
 static sd_file_t *files;          // w pamięci stałej, żeby nie obciążać stosu LVGL
 static int nfiles;
 static lv_obj_t *list, *info_lbl, *modal;
+static lv_obj_t *m_info, *m_warn, *m_frame_lbl;
+static int m_shown;      // czy wyniki analizy już wstawiono do okna
 static char chosen[SD_PATH_MAX];  // wybrany plik: ścieżka względem karty
 static char cwd[SD_PATH_MAX];     // bieżący katalog względem karty ("" = główny)
 static lv_obj_t *path_lbl;
@@ -23,6 +26,7 @@ static void refresh_list(void);
 
 static void close_modal(void)
 {
+    preview_cancel();
     if (modal) { lv_obj_del(modal); modal = NULL; }
 }
 
@@ -31,9 +35,77 @@ static void cancel_cb(lv_event_t *e) { close_modal(); }
 static void start_cb(lv_event_t *e)
 {
     const char *why = NULL;
+    char name[SD_PATH_MAX];
+    strcpy(name, chosen);
     close_modal();
     if (gcode_stream_start(chosen, &why)) ui_goto(SCR_RUN);
     else ui_toast("%s", why ? why : "Nie można uruchomić");
+}
+
+static void frame_cb(lv_event_t *e)
+{
+    if (cur.state_id == GRBL_ST_JOG) {          // drugie dotknięcie przerywa obrys
+        grbl_send_realtime((char)0x85);
+        ui_toast("Obrys przerwany");
+        return;
+    }
+    preview_t p;
+    preview_get(&p);
+    if (p.state != PV_DONE || !p.has_move) { ui_toast("Brak danych o wymiarach pliku"); return; }
+    if (p.relative) { ui_toast("Plik używa G91 – obrys niedostępny"); return; }
+    if (!ui_can_command(&cur)) return;
+    if (cur.state_id != GRBL_ST_IDLE) { ui_toast("Maszyna nie jest w stanie Idle"); return; }
+    const int F = 3000;       // mm/min, laser nie świeci (jog nie włącza lasera)
+    char b[96];
+    float x0 = p.minx, y0 = p.miny, x1 = p.maxx, y1 = p.maxy;
+    const float c[5][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}, {x0, y0}};
+    for (int i = 0; i < 5; i++) {
+        snprintf(b, sizeof b, "$J=G90 G21 X%.3f Y%.3f F%d", (double)c[i][0], (double)c[i][1], F);
+        if (!grbl_send_line(b)) { ui_toast("Nie udało się wysłać obrysu"); return; }
+    }
+    snprintf(b, sizeof b, "$J=G90 G21 X%.3f Y%.3f F%d", (double)cur.wx, (double)cur.wy, F);
+    grbl_send_line(b);
+    ui_toast("Obrys: laser wyłączony, wracam na pozycję startową");
+}
+
+static void fmt_time(char *b, size_t n, float s)
+{
+    int t = (int)(s + 0.5f);
+    if (t >= 3600) snprintf(b, n, "%d:%02d:%02d", t / 3600, (t / 60) % 60, t % 60);
+    else snprintf(b, n, "%d:%02d", t / 60, t % 60);
+}
+
+// Uzupełnia okno wynikami analizy pliku (wywoływane z ui_files_update).
+static void modal_refresh(void)
+{
+    if (!modal) return;
+    preview_t p;
+    preview_get(&p);
+    char b[200], t[24];
+    if (p.state == PV_RUNNING) {
+        snprintf(b, sizeof b, "Analizuję plik… %d%%", p.percent);
+        lv_label_set_text(m_info, b);
+        return;
+    }
+    if (m_shown) return;
+    if (p.state == PV_ERROR) { snprintf(b, sizeof b, "Analiza nieudana: %s", p.msg); lv_label_set_text(m_info, b); m_shown = 1; return; }
+    if (p.state != PV_DONE) return;
+    m_shown = 1;
+    fmt_time(t, sizeof t, p.time_s);
+    if (p.has_move)
+        snprintf(b, sizeof b, "Wymiary: %.1f × %.1f mm\nCzas (szacunek): %s\nLinii: %u · moc maks. S%d",
+                 (double)(p.maxx - p.minx), (double)(p.maxy - p.miny), t, (unsigned)p.lines, (int)p.smax);
+    else
+        snprintf(b, sizeof b, "Plik nie zawiera ruchów w XY (linii: %u)", (unsigned)p.lines);
+    lv_label_set_text(m_info, b);
+    b[0] = 0;
+    if (p.relative) strcat(b, "Plik używa G91 (ruchy względne) – wymiary mogą być niedokładne.\n");
+    if (p.long_lines) {
+        char w[100];
+        snprintf(w, sizeof w, "%u linii dłuższych niż 110 znaków – zadanie zostanie przerwane!\n", (unsigned)p.long_lines);
+        strcat(b, w);
+    }
+    lv_label_set_text(m_warn, b);
 }
 
 // Ścieżka wpisu `name` w bieżącym katalogu; false, gdy nie mieści się w SD_PATH_MAX.
@@ -80,17 +152,30 @@ static void entry_cb(lv_event_t *e)
     ui_label(box, "Uruchomić plik?", ui_f24, C_TEXT);
     lv_obj_t *n = ui_label(box, chosen, ui_f20, C_AMBER);
     lv_obj_set_width(n, LV_PCT(100));
-    lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
+    lv_label_set_long_mode(n, LV_LABEL_LONG_DOT);
+    m_info = ui_label(box, "Analizuję plik…", ui_f16, C_TEXT);
+    lv_obj_set_width(m_info, LV_PCT(100));
+    lv_label_set_long_mode(m_info, LV_LABEL_LONG_WRAP);
+    m_warn = ui_label(box, "", ui_f16, C_RED_TXT);
+    lv_obj_set_width(m_warn, LV_PCT(100));
+    lv_label_set_long_mode(m_warn, LV_LABEL_LONG_WRAP);
     lv_obj_t *w = ui_label(box, "Upewnij się, że materiał jest położony, ognisko ustawione, a laser skierowany na stół. "
                                 "Pozycja zerowa to bieżąca pozycja robocza.", ui_f16, C_MUTED);
     lv_obj_set_width(w, LV_PCT(100));
     lv_label_set_long_mode(w, LV_LABEL_LONG_WRAP);
+    lv_obj_t *fr = ui_button(box, NULL, ui_f20, frame_cb, NULL);
+    lv_obj_set_width(fr, LV_PCT(100));
+    lv_obj_set_height(fr, 64);
+    m_frame_lbl = lv_label_create(fr);
+    lv_label_set_text(m_frame_lbl, LV_SYMBOL_GPS "  Obrys (laser wyłączony)");
     lv_obj_t *row = ui_row(box, 76);
     lv_obj_t *c = ui_button(row, "Anuluj", ui_f20, cancel_cb, NULL);
     lv_obj_set_flex_grow(c, 1); lv_obj_set_height(c, 76);
     lv_obj_t *s = ui_button(row, LV_SYMBOL_PLAY "  Start", ui_f20, start_cb, NULL);
     lv_obj_set_flex_grow(s, 1); lv_obj_set_height(s, 76);
     ui_button_accent(s);
+    m_shown = 0;
+    if (!preview_start(chosen)) lv_label_set_text(m_info, "Nie można przeanalizować pliku.");
 }
 
 static void rescan_cb(lv_event_t *e)
@@ -203,6 +288,10 @@ lv_obj_t *ui_files_create(void)
 void ui_files_update(const grbl_status_t *st)
 {
     cur = *st;
+    modal_refresh();
+    if (modal && m_frame_lbl)
+        lv_label_set_text(m_frame_lbl, st->state_id == GRBL_ST_JOG ? LV_SYMBOL_STOP "  Przerwij obrys"
+                                                                    : LV_SYMBOL_GPS "  Obrys (laser wyłączony)");
     wifi_info_t wi;
     wifi_mgr_info(&wi);
     char b[96];

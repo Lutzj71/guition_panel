@@ -26,5 +26,6 @@ void settings_refresh(void);              // wysyła "$$" (tylko gdy nic innego 
 bool settings_loaded(void);
 uint32_t settings_version(void);          // zwiększana po każdej zmianie cache
 bool settings_get(const set_def_t *d, float *val);   // dla SK_BIT zwraca 0/1; false gdy nie wczytano
+bool settings_get_id(uint16_t id, float *val);       // surowa wartość $id (bez wyłuskiwania bitu); false gdy nie wczytano
 bool settings_write(const set_def_t *d, float val);  // zapis do maszyny; dla SK_BIT val = 0/1
 int  settings_take_error(void);           // numer błędu z ostatniego zapisu (0 = brak), zeruje

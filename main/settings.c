@@ -125,3 +125,10 @@ int settings_take_error(void)
     s_write_err = 0;
     return e;
 }
+
+bool settings_get_id(uint16_t id, float *val)
+{
+    for (int i = 0; i < SET_DEF_COUNT; i++)
+        if (SET_DEFS[i].id == id && s_have[i]) { *val = s_val[i]; return true; }
+    return false;
+}
