@@ -96,6 +96,7 @@ input[type=file] { display: none; }
   <div class="bar" id="b-bar"><div></div></div>
   <p class="msg" id="b-m"></p>
   <div class="sep"></div>
+  <div class="kv">Działa teraz (BUILD)<b id="b-cur">–</b></div>
   <div class="kv">Wersja przed<b id="b-old">–</b></div>
   <div class="kv">Wersja po<b id="b-new">–</b></div>
 </section>
@@ -157,6 +158,8 @@ async function bpoll() {
     bar('b', busy && j.total ? j.sent / j.total : null);
     $('b-old').textContent = j.old || '–';
     $('b-new').textContent = j.new || '–';
+    $('b-cur').textContent = j.cur || (j.state == 1 ? '–' : 'odczyt…');
+    if (!j.cur && !busy) setTimeout(bpoll, 4000);     // płyta odpytywana w tle po pierwszym odczycie strony
     $('b-b').disabled = busy;
     if (busy) setTimeout(bpoll, 1000);
   } catch (e) { setTimeout(bpoll, 2000); }

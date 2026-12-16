@@ -57,8 +57,8 @@ static esp_err_t get_status(httpd_req_t *req)
     for (char *c = state; *c; c++) if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) *c = '?';
     char buf[320];
     snprintf(buf, sizeof buf,
-             "{\"ver\":\"%s %s (%s)\",\"sd\":%s,\"job\":%s,\"stale\":%s,\"state\":\"%s\",\"mpg\":%d}",
-             d->project_name, sha, p ? p->label : "?", sdcard_mounted() ? "true" : "false",
+             "{\"ver\":\"%s %s · %s (%s)\",\"sd\":%s,\"job\":%s,\"stale\":%s,\"state\":\"%s\",\"mpg\":%d}",
+             d->project_name, d->version, sha, p ? p->label : "?", sdcard_mounted() ? "true" : "false",
              gcode_stream_active() ? "true" : "false", st.stale ? "true" : "false", state, st.mpg);
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -183,8 +183,9 @@ static esp_err_t get_board_status(httpd_req_t *req)
     char buf[400];
     // msg bez cudzysłowów i ukośników wstecznych (komunikaty własne + nazwy plików z bezpiecznych znaków)
     for (char *p = st.msg; *p; p++) if (*p == '"' || *p == '\\') *p = '\'';
-    snprintf(buf, sizeof buf, "{\"state\":%d,\"sent\":%d,\"total\":%d,\"msg\":\"%s\",\"old\":\"%s\",\"new\":\"%s\"}",
-             st.state, st.sent, st.total, st.msg, st.build_old, st.build_new);
+    snprintf(buf, sizeof buf, "{\"state\":%d,\"sent\":%d,\"total\":%d,\"msg\":\"%s\",\"old\":\"%s\",\"new\":\"%s\",\"cur\":\"%s\"}",
+             st.state, st.sent, st.total, st.msg, st.build_old, st.build_new, st.build_cur);
+    bu_refresh_build();      // przy następnym odczycie strony BUILD działającej płyty będzie już znany
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
 }

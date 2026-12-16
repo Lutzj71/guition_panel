@@ -47,6 +47,8 @@ static char s_build[24];
 static char s_old[MAX_OLD][NAME_LEN];
 static volatile int s_old_n;
 static volatile bool s_banner;
+static char s_cur[24];              // BUILD działającej płyty (odczyt poza aktualizacją)
+static int64_t s_cur_try_us;
 
 static void set_msg(bu_state_t st, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void set_msg(bu_state_t st, const char *fmt, ...)
@@ -401,6 +403,7 @@ bool bu_start(uint8_t *img, size_t size, const char **why)
     if (bu_busy())                *why = "Aktualizacja płyty już trwa";
     else if (gcode_stream_active()) *why = "Najpierw zakończ zadanie";
     else if (sb_busy())           *why = "Trwa operacja na ustawieniach";
+    else if (s_task)              *why = "Płyta jest chwilowo odpytywana o wersję, spróbuj za chwilę";
     else if (!image_ok(img, size)) *why = "To nie jest firmware płyty (tablica wektorów STM32 od 0x08007000)";
     if (*why) { free(img); return false; }
 
@@ -427,9 +430,35 @@ bool bu_busy(void)
     return b;
 }
 
+static void cur_task(void *arg)
+{
+    char b[sizeof s_cur];
+    s_task = xTaskGetCurrentTaskHandle();      // odbiór linii i odpowiedzi z łącza działa tylko przy ustawionym s_task
+    bool ok = read_build(b, sizeof b);
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    if (ok) strlcpy(s_cur, b, sizeof s_cur);
+    xSemaphoreGive(s_mtx);
+    s_task = NULL;
+    vTaskDelete(NULL);
+}
+
+void bu_refresh_build(void)
+{
+    if (s_task || bu_busy() || gcode_stream_active() || grbl_raw_active() || sb_busy()) return;
+    int64_t now = esp_timer_get_time();
+    if (s_cur_try_us && now - s_cur_try_us < 15000000LL) return;
+    grbl_status_t st;
+    grbl_link_get_status(&st);
+    if (st.stale || (st.state_id != GRBL_ST_IDLE && st.state_id != GRBL_ST_ALARM)) return;
+    s_cur_try_us = now;
+    TaskHandle_t h = NULL;
+    if (xTaskCreate(cur_task, "bu_cur", 4096, NULL, 4, &h) == pdPASS) s_task = h;
+}
+
 void bu_get(bu_status_t *out)
 {
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     *out = s_st;
+    strlcpy(out->build_cur, s_cur, sizeof out->build_cur);
     xSemaphoreGive(s_mtx);
 }

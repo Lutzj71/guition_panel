@@ -58,6 +58,9 @@ $env:PATH = ($paths -join ';') + ";$env:PATH"
 
 robocopy $src $Work /MIR /XD .git build managed_components tools /XF dependencies.lock /NFL /NDL /NJH /NJS | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy nie skopiował źródeł do $Work (kod $LASTEXITCODE)" }
+# wersja panelu (git describe) trafia do opisu aplikacji przez version.txt - kopia w $Work nie ma katalogu .git
+$gitVer = (& git -C $src describe --always --dirty 2>$null)
+if ($gitVer) { [IO.File]::WriteAllText((Join-Path $Work 'version.txt'), ([string]$gitVer).Trim()) }
 
 Set-Location $Work
 $ota = $Cmd -eq 'ota'
