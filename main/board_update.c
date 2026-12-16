@@ -293,6 +293,10 @@ static void run(void)
     grbl_link_get_status(&st);
     if (st.stale)                  { set_msg(BU_ERROR, "Brak łącza z płytą"); return; }
     if (st.mpg != 1)               { set_msg(BU_ERROR, "Przełącz sterowanie na panel (MPG)"); return; }
+    if (st.state_id == GRBL_ST_ALARM) {      // np. po restarcie płyty przy $22=13 (blokada do bazowania)
+        set_msg(BU_ERROR, "Płyta w alarmie – wykonaj bazowanie ($H) lub odblokuj ($X); aktualizacja wymaga stanu Idle");
+        return;
+    }
     if (st.state_id != GRBL_ST_IDLE) { set_msg(BU_ERROR, "Płyta musi być w stanie Idle (jest %s)", st.state); return; }
 
     set_msg(BU_BUSY, "Odczyt wersji firmware płyty");
