@@ -48,10 +48,27 @@ potwierdza się po 20 s pracy (`main.c`), restart wcześniej = powrót do poprze
 na czas OTA podświetlenie jest gaszone. **Nie włączać `CONFIG_LCD_DSI_ISR_CACHE_SAFE`** – wymaga callbacku
 w IRAM, którego esp_lvgl_port dla DSI nie ma; ekran rysuje wtedy tylko pierwszą porcję (górne ~12%).
 
-**Aktualizacja firmware płyty z panelu** (od 2026-12-11, `board_update.c`, niesprawdzona z płytą): strona
+**Aktualizacja firmware płyty z panelu** (od 2026-12-11, `board_update.c`; sprawdzona 2026-12-16: 3 udane próby, 211 KB w ok. 20 s, restart płyty ok. 12 s): strona
 `http://<adres>/`, sekcja „Aktualizacja firmware płyty”. Panel wysyła plik YMODEM na kartę SD płyty, wysyła
 `$REBOOT`, a bootloader Creality wgrywa plik. Protokół: `..\STM32F1xx\docs\panel_board_update.md`.
 Na czas YMODEM łącze przechodzi w tryb surowy (`grbl_raw_*`): bez odpytywania, `grbl_send_*` nic nie wysyła.
+W trybie surowym log (`/log`) pokazuje `raw tx` i `raw rx +N ms` (diagnostyka YMODEM). Wymaga płyty z poprawką
+kierującą YMODEM na USART3 w trybie MPG (repo płyty: `patches/grbl-mpg-rt-handler.patch`) i stanu Idle –
+w Alarmie panel odmawia z komunikatem „wykonaj $H lub $X”.
+
+**Funkcje pracy z zadaniem (od 2026-12-16, niesprawdzone z maszyną i laserem):**
+- `gcode_scan.c`: parser stanu modalnego G-code i analiza pliku w tle (granice wypalania, czas, linie, miniatura
+  256×256). Okno „Uruchomić plik?” pokazuje je, ma przycisk „Obrys” (jog po prostokącie, laser wyłączony; nie dla G91)
+  i ostrzeżenia (`$32`≠1, `$22` bez bitu 0, korekty ≠100%); plik z linią >110 znaków jest odrzucany.
+- `gcode_stream.c`: czas i ETA (z tempa, wstępnie z analizy), nadzór w trakcie zadania – alarm, brak raportów
+  >1,5 s albo przejęcie MPG przez komputer przerywają zadanie i wysyłają `!` + reset (po powrocie łącza `!`, reset, `M5`).
+  Pauza: `$63` bit 0 (domyślnie włączony) gasi laser w Hold, więc panel **nie wysyła 0x9E** automatycznie (to przełącznik);
+  przycisk „Laser świeci w pauzie” pojawia się tylko, gdy w pełnym Hold nadal `A:S` i S>0.
+- Wznowienie po przerwie: punkt zapisany w NVS (`gp_job`) przy pauzie/stopie/błędzie i co 15 s; linia = ostatnie
+  potwierdzone minus nie wykonane bloki planera (pole `Bf:` raportu, `bf_used`). Wznowienie odtwarza stan modalny z
+  początku pliku, jedzie na pozycję z wyłączonym laserem i dosyła resztę; ostatni odcinek może wypalić się dwa razy.
+- `stats.c`: liczniki (laser świeci, głowica zasilona, czas zadań, liczba zadań) w NVS `gp_stat`, Ustawienia › Panel.
+- Wygaszanie ekranu (NVS `gp_ui`, domyślnie 5 min, tylko gdy maszyna w Idle i bez zadania), Ustawienia › Panel.
 
 ## Ustalenia
 
@@ -96,13 +113,14 @@ przełącznik sterowania (MPG), odczyt `$$` i zapis ustawień, `$X`, jog (silnik
 - Płyta: wejścia E-stop/hold/start (PB15/13/12) są na złączu LCD zajętym przez panel → wyłączone
   (`CONTROL_ENABLE=0`, repo płyty 3b7901b). Przy `HOMING_INIT_LOCK` `$X` po zimnym starcie zawsze daje
   `error:46` – bez krańcówek trzeba wyłączyć bazowanie (`$22` bit 0; fabrycznie `$22=13`, **przywrócić po
-  montażu krańcówek**). Bez krańcówek `Pn:XYZP`.
+  montażu krańcówek**). Bez krańcówek `Pn:XYZP`. Od 2026-12-16 użytkownik zostawił `$22=1` (domyślne w
+  platformio.ini płyty, commit 39a7499): płyta startuje w Idle; przy `$22=13` stoi w Alarmie 11 do `$H`.
 - Ekran Alarm ma przełącznik sterowania i wejście do Ustawień (inaczej z alarmu nie dało się wyjść).
 
 **Niesprawdzone:**
 - Strumieniowanie zadania z karty na maszynę, bazowanie z krańcówkami, PWM lasera (polaryzacja `$16`).
 - Laser (płytka laser_ctrl, opis `..\STM32F1xx\docs\laser_ctrl.md` i `panel_laser_ctrl.md`): PWM na BL_T OUT
-  (PB0) przez bufor 5 V, `$16=0`; przekaźnik zasilania głowicy na wyjściu NOZ (PA1) = **spindle enable**
+  (PB1, od 2026-12-11; PB0 wolny) przez bufor 5 V, `$16=0`; przekaźnik zasilania głowicy na wyjściu NOZ (PA1) = **spindle enable**
   (od commitu płyty add1c7b, 2026-12-10; wcześniejsze `M64 P0`/`M65 P0` już nie działa). Przełącznik
   „Zasilanie” na ekranie głównym wysyła `M3 S0`/`M5`, stan bierze z pola `A:` raportu. Wiersz lasera:
   „Głowica zasilona” (A:S, S=0) / „Laser włączony” (A:S, S>0). Impuls testowy czeka 50 ms na przekaźnik.
