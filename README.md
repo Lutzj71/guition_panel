@@ -10,11 +10,11 @@ Panel steruje maszyną po UART, wypala pliki G-code z karty SD i udostępnia str
 
 **Sprawdzone na sprzęcie:** wyświetlacz, dotyk, karta SD, Wi-Fi, łącze z grblHAL (raporty, przełącznik
 sterowania, `$$` i zapis ustawień, `$X`, jog osi Y), aktualizacja firmware panelu i płyty po Wi-Fi,
-zadanie z karty SD uruchomione na maszynie.
+zadanie z karty SD uruchomione na maszynie, „Obrys”, miniatura, wygaszanie ekranu, kopia i przywracanie
+ustawień, polaryzacja PWM lasera.
 
-**Niesprawdzone na sprzęcie:** „Obrys”, miniatura, pauza i wznowienie, przerwanie zadania przez nadzór,
-wznowienie przerwanego zadania, liczniki, wygaszanie ekranu, kopia i przywracanie ustawień, bazowanie
-z krańcówkami, polaryzacja PWM lasera (`$16`), jog ciągły, strona ze statusem w trakcie zadania.
+**Niesprawdzone na sprzęcie:** pauza i wznowienie, przerwanie zadania przez nadzór, wznowienie
+przerwanego zadania, liczniki, bazowanie z krańcówkami, jog ciągły, strona ze statusem w trakcie zadania.
 
 ## Funkcje
 

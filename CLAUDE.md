@@ -56,7 +56,7 @@ W trybie surowym log (`/log`) pokazuje `raw tx` i `raw rx +N ms` (diagnostyka YM
 kierującą YMODEM na USART3 w trybie MPG (repo płyty: `patches/grbl-mpg-rt-handler.patch`) i stanu Idle –
 w Alarmie panel odmawia z komunikatem „wykonaj $H lub $X”.
 
-**Funkcje pracy z zadaniem (od 2026-12-16, niesprawdzone z maszyną i laserem):**
+**Funkcje pracy z zadaniem (od 2026-12-16; na sprzęcie sprawdzone „Obrys”, miniatura i wygaszanie ekranu):**
 - `gcode_scan.c`: parser stanu modalnego G-code i analiza pliku w tle (granice wypalania, czas, linie, miniatura
   256×256). Okno „Uruchomić plik?” pokazuje je, ma przycisk „Obrys” (jog po prostokącie, laser wyłączony; nie dla G91)
   i ostrzeżenia (`$32`≠1, `$22` bez bitu 0, korekty ≠100%); plik z linią >110 znaków jest odrzucany.
@@ -85,7 +85,7 @@ w Alarmie panel odmawia z komunikatem „wykonaj $H lub $X”.
 - Ustawienia maszyny (`$$`) są w flashu płyty (0x0803F000), nie w panelu. Ustawienia > Panel ma kopię na kartę
   (`settings_backup.c`: `$I` jako komentarze + `$$` do `grbl_settings.txt`, poprzednia → `.bak`) i przywracanie
   (najpierw `$$`, wysyła tylko różnice, po jednej linii z czekaniem na ok; potwierdzenie drugim dotknięciem).
-  Niesprawdzone na sprzęcie.
+  Sprawdzone na sprzęcie (2026-12-17).
 - Strumieniowanie G-code z karty SD metodą character counting (okno 120 B); ścieżka pliku względem karty
   (do 127 znaków, nazwa wpisu do 63). Upload przez HTTP po Wi-Fi tylko do katalogu głównego
   (bez uwierzytelniania – tylko sieć domowa).
@@ -118,7 +118,8 @@ przełącznik sterowania (MPG), odczyt `$$` i zapis ustawień, `$X`, jog (silnik
 - Ekran Alarm ma przełącznik sterowania i wejście do Ustawień (inaczej z alarmu nie dało się wyjść).
 
 **Niesprawdzone:**
-- Strumieniowanie zadania z karty na maszynę, bazowanie z krańcówkami, PWM lasera (polaryzacja `$16`).
+- Pauza i wznowienie, nadzór, wznowienie po przerwie, liczniki, bazowanie z krańcówkami. (Zadanie z karty
+  uruchomione na maszynie i polaryzacja PWM `$16` sprawdzone 2026-12-17.)
 - Laser (płytka laser_ctrl, opis `..\STM32F1xx\docs\laser_ctrl.md` i `panel_laser_ctrl.md`): PWM na BL_T OUT
   (PB1, od 2026-12-11; PB0 wolny) przez bufor 5 V, `$16=0`; przekaźnik zasilania głowicy na wyjściu NOZ (PA1) = **spindle enable**
   (od commitu płyty add1c7b, 2026-12-10; wcześniejsze `M64 P0`/`M65 P0` już nie działa). Przełącznik
