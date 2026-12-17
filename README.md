@@ -1,114 +1,150 @@
 # guition_panel
 
-Firmware panelu dotykowego **Guition JC4880P443C_I_W** (ESP32-P4, 4,3", 480×800 pion, ST7701S, GT911)
-do wypalarki laserowej sterowanej przez grblHAL na płycie Creality V4.2.7
+Firmware panelu dotykowego **Guition JC4880P443C_I_W** (ESP32-P4 + ESP32-C6, 4,3", 480×800 pion, ST7701S,
+GT911) do wypalarki laserowej sterowanej przez grblHAL na płycie Creality V4.2.7
 (firmware płyty: `..\STM32F1xx`, obudowy: `..\laser_enclosure`).
 
-**Stan: kod kompletny wg makiety, ale niezbudowany i nietestowany na sprzęcie.** ESP-IDF nie było
-dostępne w tej sesji. Sprawdzono tylko składnię i użycie API LVGL 8.4 (kompilator `-fsyntax-only`
-względem nagłówków LVGL) dla wszystkich plików interfejsu oraz `grbl_link.c` i `gcode_stream.c`
-(na zaślepkach nagłówków ESP-IDF). Pierwsza pełna kompilacja może wymagać poprawek API ESP-IDF
-(`board.c`, `sdcard.c`, `wifi_mgr.c`, `http_upload.c`).
+Panel steruje maszyną po UART, wypala pliki G-code z karty SD i udostępnia stronę WWW po Wi-Fi.
 
-## Ekrany (makieta: https://claude.ai/artifact/QaSk7QgnDGDfL8GGXo8aZG)
+## Stan (2026-12-17)
 
-| Plik | Ekran |
-|---|---|
-| `ui_main.c` | Główny: stan, pozycja robocza X/Y, posuw, moc, laser, Bazuj / Ruch / Zero XY / Pliki / Ustawienia, przełącznik sterowania (MPG) |
-| `ui_jog.c` | Ruch ręczny: siatka 3×3 z przekątnymi, STOP, krok 0,1 / 1 / 10 / 100 / ciągły, posuw 300 / 1500 / 3000, Zero XY, Do zera |
-| `ui_run.c` | Praca: pozycja, posuw, moc, pasek postępu zadania z karty SD, korekty posuwu i mocy ±10 %, Pauza/Wznów, Stop |
-| `ui_settings.c` | Ustawienia grblHAL (zakładki Laser / Ruch / Bazowanie / Granice / Panel) + Edycja wartości z klawiaturą numeryczną |
-| `ui_alarm.c` | Alarm: opis po polsku, Bazuj / Odblokuj / Reset |
-| `ui_files.c` | Karta SD: lista plików G-code, potwierdzenie i start zadania |
-| `ui_wifi.c` | Wi-Fi: skanowanie, hasło na klawiaturze ekranowej, adres IP |
+**Sprawdzone na sprzęcie:** wyświetlacz, dotyk, karta SD, Wi-Fi, łącze z grblHAL (raporty, przełącznik
+sterowania, `$$` i zapis ustawień, `$X`, jog osi Y), aktualizacja firmware panelu i płyty po Wi-Fi,
+zadanie z karty SD uruchomione na maszynie.
 
-Ekrany przełączają się same: alarm → Alarm, praca (zadanie z panelu lub z komputera) → Praca.
-Polskie znaki: czcionka Montserrat Medium (SIL OFL) osadzona w firmware (`fonts/`), renderowana
-przez TinyTTF; ikony pochodzą z czcionki wbudowanej LVGL.
+**Niesprawdzone na sprzęcie:** „Obrys”, miniatura, pauza i wznowienie, przerwanie zadania przez nadzór,
+wznowienie przerwanego zadania, liczniki, wygaszanie ekranu, kopia i przywracanie ustawień, bazowanie
+z krańcówkami, polaryzacja PWM lasera (`$16`), jog ciągły, strona ze statusem w trakcie zadania.
 
-## Moduły
+## Funkcje
 
-- `grbl_link.c` – UART do grblHAL, odpytywanie `?` co 200 ms; parser raportów (stan, MPos/WPos, WCO,
-  FS, Ov, A, MPG), `ok` / `error:n` / `ALARM:n`, wysyłanie linii i znaków czasu rzeczywistego.
-- `gcode_stream.c` – strumieniowanie pliku z karty metodą *character counting* (okno 120 B, do 40 linii
-  w locie); usuwa komentarze i spacje; pauza `!`, wznowienie `~`, stop = `!` + reset 0x18;
-  błąd `error:n` wstrzymuje wysyłanie i pokazuje błędną linię.
-- `settings.c` – odczyt `$$`, zapis `$n=v`, przełączniki pojedynczych bitów z zachowaniem pozostałych.
-- `sdcard.c` – SDMMC 4-bit (slot 0, piny 39–44), zasilanie karty z LDO VO4.
-- `wifi_mgr.c`, `http_upload.c` – Wi-Fi przez ESP32-C6 (ESP-Hosted), dane sieci w NVS;
-  po połączeniu serwer HTTP: strona z formularzem pod `http://<IP>/` i `PUT /upload/<nazwa>`
-  (np. `curl -T plik.nc http://<IP>/upload/plik.nc`). **Bez uwierzytelniania – tylko sieć domowa.**
-  Nazwy plików: litery, cyfry, `.` `_` `-`.
+**Przed startem** (okno „Uruchomić plik?”)
+- granice wypalania, szacowany czas, liczba linii i miniatura z analizy pliku,
+- przycisk „Obrys”: przejazd po prostokącie zadania z wyłączonym laserem (nie dla G91),
+- ostrzeżenia: `$32` ≠ 1, `$22` bez bitu 0, korekty ≠ 100 %,
+- plik z linią dłuższą niż 110 znaków jest odrzucany.
 
-## Budowanie
+**W trakcie zadania**
+- postęp, czas, który upłynął, i pozostały,
+- korekty posuwu i mocy ±10 %, Pauza / Wznów, Stop,
+- nadzór: alarm, brak raportów dłużej niż 1,5 s albo przejęcie sterowania przez komputer przerywają
+  zadanie i wysyłają `!` i reset; po powrocie łącza panel wysyła `!`, reset i `M5`,
+- pauza: grblHAL z `$63` bit 0 (domyślnie) sam gasi laser w Hold. Jeśli w pełnym Hold laser nadal świeci,
+  pojawia się przycisk „Laser świeci w pauzie”.
 
-Wymaga ESP-IDF ≥ 5.4.2 (zalecane 5.5):
+**Po przerwie**
+- punkt wznowienia zapisuje się w pamięci panelu przy pauzie, stopie i błędzie oraz co 15 s,
+- na ekranie głównym pojawia się pasek „Przerwane zadanie” z przyciskiem „Wznów”: panel odtwarza stan
+  modalny, jedzie na pozycję z wyłączonym laserem i dosyła resztę pliku; **ostatni odcinek może się
+  wypalić dwa razy**.
 
-```
-idf.py set-target esp32p4
-idf.py build
-idf.py -p COMx flash
-```
+**Pozostałe**
+- ruch ręczny z przekątnymi, bazowanie, zerowanie XY, impuls testowy lasera,
+- przełącznik zasilania głowicy (`M3 S0` / `M5`, przekaźnik na sygnale spindle enable),
+- edycja ustawień grblHAL; kopia na kartę (`grbl_settings.txt`, poprzednia jako `.bak`) i przywracanie,
+- liczniki: świecenie lasera, zasilanie głowicy, czas i liczba zadań (Ustawienia › Panel),
+- wygaszanie ekranu po bezczynności (domyślnie 5 min, tylko w Idle i bez zadania).
 
-Komponenty (`lvgl` 8.4, `esp_lvgl_port`, `esp_lcd_touch_gt911`, `esp_wifi_remote`) pobiera menedżer
-komponentów (`main/idf_component.yml`). Układ z płyty ma rewizję v1.x (engineering sample) – stąd
-`CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` w `sdkconfig.defaults`.
+## Strona WWW
 
-### Wi-Fi: przed pierwszym użyciem
+Adres panelu pokazuje ekran Wi-Fi. **Serwer nie ma uwierzytelniania – tylko sieć domowa.**
 
-1. **Firmware ESP32-C6** (slave ESP-Hosted) na płycie bywa w wersji 2.3.0, a host oczekuje ~2.12 –
-   wtedy Wi-Fi łączy i rozłącza się w pętli. Procedura aktualizacji przez UART0 C6 na złączu JP1 jest
-   w README https://github.com/ultramcu/guition-jc4880p443c-i-w (sekcja 1). Bez tego ekran Wi-Fi
-   pokaże „niedostępne” albo nie utrzyma połączenia.
-2. **Piny SDIO do C6** (CLK 18, CMD 19, D0–D3 = 14–17, reset C6 = GPIO54) – ustaw w
-   `idf.py menuconfig` → ESP-Hosted (nazwy opcji zależą od wersji `esp_hosted`; nie wpisałem ich do
-   `sdkconfig.defaults`, bo nie mogłem ich zweryfikować).
+`http://<IP>/` pozwala przesłać plik na kartę SD, zaktualizować firmware panelu i płyty oraz pokazuje
+działającą wersję. W trakcie zadania zamiast tych opcji widać jego status (plik, postęp, czasy, pozycja,
+posuw, moc, błędy). Dla zadania z komputera nie ma pliku, postępu ani czasów.
+
+| Adres | Metoda | Działanie |
+|---|---|---|
+| `/upload/<nazwa>` | PUT | zapis pliku w katalogu głównym karty: `curl -T plik.nc http://<IP>/upload/plik.nc` |
+| `/status` | GET | stan panelu i zadania (JSON) |
+| `/log` | GET | log panelu od startu (bufor 32 KB) |
+| `/ota` | POST | firmware panelu |
+| `/board` | POST | firmware płyty |
+| `/board/status` | GET | postęp aktualizacji płyty i jej wersja (JSON) |
 
 ## Połączenie z płytą Creality
 
 | Panel (CN2, MX1.25 4P) | Płyta Creality (złącze LCD) |
 |---|---|
-| 1 VIN 5 V | 5 V |
-| 2 TX0 (GPIO37) | RX USART3 = PB11 |
-| 3 RX0 (GPIO38) | TX USART3 = PB10 |
-| 4 GND | GND |
+| TX0 (GPIO37) | pin 4: RX USART3 = PB11 |
+| RX0 (GPIO38) | pin 3: TX USART3 = PB10 |
+| GND | pin 9: GND |
+| VIN 5 V | pin 10: 5 V – **tylko gdy panel nie jest zasilany z USB-C** |
 
-Po stronie grblHAL: `MPG_ENABLE=2`, USART3, 115200. Poziomy logiczne: STM32F103 i ESP32-P4 to 3,3 V –
-sprawdź, czy wyprowadzenia 5 V na złączu LCD płyty nie niosą też sygnałów 5 V.
+Po stronie grblHAL: `MPG_ENABLE=2`, USART3, 115200. Sterowanie przełącza znak `0x8B` (przycisk w nagłówku).
+Piny 5 V na JP1 są wyjściem, nie wejściem – zasilaj panel tylko przez CN2 albo USB-C.
 
-## Do sprawdzenia przy pierwszym uruchomieniu
+Bez krańcówek trzeba wyłączyć bazowanie (`$22` bit 0), inaczej `$X` zwraca `error:46`.
+**Po zamontowaniu krańcówek włącz je z powrotem** (fabrycznie `$22=13`).
 
-1. **Czarny ekran** – tablica init ST7701S i kolejność: reset GPIO5 → tablica → `esp_lcd_panel_init`.
-   Sterownik `esp_lcd_st7701` z rejestru na tej płycie nie działa.
-2. **Dotyk** – sprawdzone na sprzęcie: `mirror_y = 0`, `swap_xy = 0`, `mirror_x = 0`. Piny RST/INT GT911
-   (GPIO22/21) są poprawne; sterownik musi dostać adres w `driver_data` (inaczej pomija wybór adresu
-   i odczyt konfiguracji się nie udaje).
-3. **Sterowanie MPG (najważniejsze).** Założenia kodu, których nie mogłem sprawdzić na sprzęcie:
-   - znak `0x8B` *przełącza* tryb (nie ma komendy „ustaw”), więc panel wysyła go tylko gdy stan jest
-     znany i inny od żądanego, albo – jednorazowo – gdy po 2,5 s od startu brak jakichkolwiek raportów;
-   - stan MPG panel odczytuje z pola `MPG:` w raporcie statusu; jeśli Twoja wersja grblHAL go nie
-     wysyła, `mpg` zostaje `-1` („Sterowanie: ?”) i przełączasz ręcznie przyciskiem w nagłówku;
-   - poza trybem MPG grblHAL może w ogóle nie odpowiadać na tym porcie – wtedy widok „zadanie
-     z komputera” (PC steruje) nie będzie miał danych. Do sprawdzenia, czy `$` w grblHAL pozwala
-     wysyłać raporty także na strumień MPG.
-4. **Jog ciągły** – dopóki trzymasz przycisk, panel wysyła co 120 ms odcinki ≈ 0,1 s ruchu; po
-   puszczeniu `0x85`. W buforze UART mogą zostać 1–2 odcinki. Sprawdź na pustej maszynie, zanim
-   podłączysz laser.
-5. **Strumieniowanie** – okno 120 B jest zachowawcze. Zadanie kończy się, gdy wszystkie linie dostały
-   `ok` i maszyna wróciła do Idle. Stop wysyła `!` i reset – wyłącza laser, ale po resecie maszyna może
-   wymagać ponownego bazowania (zależnie od `$22`).
-6. **Alarmy** – opisy kodów ALARM:n w `ui_alarm.c` spisane z pamięci wg dokumentacji grblHAL;
-   zweryfikuj z listą dla swojej wersji.
-7. **UART0 jest współdzielony** – GPIO37/38 to jednocześnie złącze CN2 i konsola/flashowanie UART0.
-   Przy podłączonej płycie Creality flashowanie przez UART0 może się kłócić z jej TX; logi
-   przeniesiono na USB-Serial-JTAG (nie sprawdziłem, czy to złącze USB-C jest wyprowadzone).
-   Komunikaty ROM z rozruchu pójdą na GPIO37 do płyty – grblHAL powinien je zignorować.
-8. **Karta SD** – FAT, długie nazwy, nawigacja po podkatalogach (ścieżka do 127 znaków, nazwa wpisu do 63);
-   rozszerzenia `.nc .gcode .gc .ngc .tap .txt`. Wgrywanie przez HTTP trafia tylko do katalogu głównego.
-9. **Pamięć** – czcionki TinyTTF i bufory LVGL są w PSRAM (`CONFIG_SPIRAM_USE_MALLOC=y`).
-10. **Piny 5 V na JP1** są wyjściem, nie wejściem – zasilaj panel tylko przez CN2 albo USB-C.
+## Budowanie i wgrywanie
+
+Wymaga ESP-IDF ≥ 5.4.2 (używane 5.5.6). Na Windows skrypt `tools\idf-build.ps1` ustawia środowisko
+i buduje z kopii źródeł w `C:\gp` (przy długiej ścieżce projektu komponent `esp_hosted` nie rozpakowuje
+się z powodu limitu MAX_PATH). Wyniki są w `C:\gp\build`. Ścieżki instalacji ESP-IDF opisuje nagłówek
+skryptu.
+
+```
+powershell -ExecutionPolicy Bypass -File tools\idf-build.ps1 -Cmd build
+powershell -ExecutionPolicy Bypass -File tools\idf-build.ps1 -Cmd ota -Ip <adres panelu>
+powershell -ExecutionPolicy Bypass -File tools\idf-build.ps1 -Cmd flash -Port COMx
+```
+
+- **Zwykle wgrywaj przez Wi-Fi** (`ota` albo strona WWW). Panel odmawia w trakcie zadania. Nowy obraz
+  potwierdza się po 20 s pracy; restart wcześniej przywraca poprzedni. Na czas zapisu podświetlenie gaśnie.
+- **USB** jest potrzebne przy pierwszym wgraniu i po zmianie `partitions.csv`. Port COM istnieje tylko
+  w trybie BOOT i po wgraniu znika.
+- Po zmianie `sdkconfig.defaults` usuń `C:\gp\sdkconfig`.
+
+### Aktualizacja firmware płyty
+
+Strona WWW, sekcja „Aktualizacja firmware płyty”. Panel wysyła plik przez YMODEM na kartę SD płyty i restartuje
+ją, a bootloader Creality wgrywa plik (ok. 20 s na 211 KB). Płyta musi być w Idle – w Alarmie najpierw `$H`
+lub `$X`. Protokół: `..\STM32F1xx\docs\panel_board_update.md`.
+
+### Wi-Fi: firmware ESP32-C6
+
+Układ C6 na płycie bywa dostarczany z ESP-Hosted 2.3.0, z którym Wi-Fi łączy i rozłącza się w pętli.
+Działa 2.12.9, wgrana przez UART0 C6 na złączu JP1 (procedura:
+[README ultramcu](https://github.com/ultramcu/guition-jc4880p443c-i-w), sekcja 1). **Przed flashowaniem C6
+zatrzymaj P4**, bo resetuje C6 przez GPIO54. Komunikat `major version mismatch` w logu nie przeszkadza
+w pracy.
+
+## Rozwiązywanie problemów
+
+| Objaw | Co sprawdzić |
+|---|---|
+| Czarny ekran po zmianach w sterowniku | ręczna tablica init ST7701S w `board.c`; `esp_lcd_st7701` z rejestru tu nie działa |
+| Brak raportów z płyty | TX/RX na krzyż, wspólna masa, `MPG_ENABLE=2` |
+| Przekłamane znaki w raportach | wspólna masa, prowadzenie przewodów, rezystory szeregowe 100–220 Ω |
+| Kilka `error:78` po starcie panelu | nieszkodliwe – płyta odpowiada na log rozruchowy panelu |
+| Alarm 11 po starcie płyty | `$22=13`: wykonaj bazowanie (`$H`) |
+| `ldo: voltage value 0` przy montowaniu SD | kosmetyczne |
+
+Logi czytaj przez `curl http://<IP>/log`. Adresy z paniki dekoduje
+`riscv32-esp-elf-addr2line -pfiaC -e C:\gp\build\guition_panel.elf <adres>`.
+
+## Kod (`main/`)
+
+| Plik | Zawartość |
+|---|---|
+| `board.c` | wyświetlacz, dotyk, podświetlenie |
+| `grbl_link.c` | UART do grblHAL: odpytywanie, parser raportów, znaki czasu rzeczywistego, tryb surowy |
+| `gcode_scan.c` | parser stanu modalnego, analiza pliku i miniatura |
+| `gcode_stream.c` | strumieniowanie (*character counting*, okno 120 B), czas, nadzór, wznawianie |
+| `board_update.c` | aktualizacja płyty przez YMODEM |
+| `settings.c`, `settings_backup.c` | ustawienia `$$`, kopia na kartę |
+| `stats.c`, `sdcard.c`, `wifi_mgr.c`, `log_buf.c` | liczniki, karta SD, Wi-Fi, bufor logu |
+| `http_upload.c`, `web/` | serwer i strona WWW |
+| `ui*.c` | ekrany: Główny, Ruch, Praca, Ustawienia, Alarm, Pliki, Wi-Fi |
+
+Karta SD: FAT, długie nazwy, podkatalogi (ścieżka do 127 znaków, nazwa wpisu do 63); rozszerzenia
+`.nc .gcode .gc .ngc .tap .txt`.
+
+Makieta ekranów: https://claude.ai/artifact/QaSk7QgnDGDfL8GGXo8aZG
 
 ## Źródła pinów
 
-github.com/ultramcu/guition-jc4880p443c-i-w oraz github.com/seobaeksol/JC4880P443C_I_W
-(opisy społecznościowe, nie dokumentacja producenta). Czcionka: Montserrat (SIL OFL 1.1).
+[ultramcu/guition-jc4880p443c-i-w](https://github.com/ultramcu/guition-jc4880p443c-i-w) oraz
+[seobaeksol/JC4880P443C_I_W](https://github.com/seobaeksol/JC4880P443C_I_W) (opisy społecznościowe, nie
+dokumentacja producenta). Czcionka: Montserrat Medium (SIL OFL 1.1), osadzona w firmware.
