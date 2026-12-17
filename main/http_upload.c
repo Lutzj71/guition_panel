@@ -42,7 +42,18 @@ static esp_err_t get_font(httpd_req_t *req)
     return httpd_resp_send(req, (const char *)ttf_start, ttf_end - ttf_start);
 }
 
-// Stan dla strony: wersja panelu, karta SD, stan maszyny (jak pigułka na ekranie).
+// Napis do JSON: cudzysłów i ukośnik poprzedzone '\', znaki sterujące zamienione na '?'.
+static void json_str(char *out, size_t n, const char *in)
+{
+    size_t o = 0;
+    for (; *in && o + 3 < n; in++) {
+        if (*in == '"' || *in == '\\') out[o++] = '\\';
+        out[o++] = (unsigned char)*in < 0x20 ? '?' : *in;
+    }
+    out[o] = 0;
+}
+
+// Stan dla strony: wersja panelu, karta SD, stan maszyny (jak pigułka na ekranie) i postęp zadania.
 static esp_err_t get_status(httpd_req_t *req)
 {
     const esp_app_desc_t *d = esp_app_get_description();
@@ -52,14 +63,32 @@ static esp_err_t get_status(httpd_req_t *req)
     esp_app_get_elf_sha256(sha, sizeof sha);
     grbl_status_t st;
     grbl_link_get_status(&st);
-    char state[sizeof st.state];
-    strlcpy(state, st.state, sizeof state);
-    for (char *c = state; *c; c++) if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) *c = '?';
-    char buf[320];
+    gs_status_t gs;
+    gcode_stream_get(&gs);
+    // bufory statyczne: serwer obsługuje żądania w jednym zadaniu, a jego stos jest mały
+    static char state[2 * sizeof st.state], name[2 * SD_PATH_MAX], err[2 * sizeof gs.error_line + 80], raw[sizeof gs.error_line + 32];
+    static char buf[1100];
+    json_str(state, sizeof state, st.state);
+    json_str(name, sizeof name, gs.name);
+    raw[0] = 0;
+    if (gs.state == GS_ERROR) {
+        if (gs.error) snprintf(raw, sizeof raw, "error:%d w linii: %s", gs.error, gs.error_line);
+        else snprintf(raw, sizeof raw, "%s", gs.message);
+    }
+    json_str(err, sizeof err, raw);
+    // "busy": trwa praca (z karty albo z komputera) - strona chowa wtedy przesyłanie plików i aktualizacje
+    bool busy = gcode_stream_active() ||
+                (!st.stale && (st.state_id == GRBL_ST_RUN || st.state_id == GRBL_ST_HOLD || st.state_id == GRBL_ST_DOOR));
+    int permille = gs.bytes_total ? (int)((uint64_t)gs.bytes_done * 1000 / gs.bytes_total) : 0;
+    if (gs.state == GS_DONE) permille = 1000;
     snprintf(buf, sizeof buf,
-             "{\"ver\":\"%s %s · %s (%s)\",\"sd\":%s,\"job\":%s,\"stale\":%s,\"state\":\"%s\",\"mpg\":%d}",
+             "{\"ver\":\"%s %s · %s (%s)\",\"sd\":%s,\"job\":%s,\"busy\":%s,\"stale\":%s,\"state\":\"%s\",\"mpg\":%d,"
+             "\"x\":%.3f,\"y\":%.3f,\"feed\":%d,\"s\":%d,\"ovf\":%d,\"ovs\":%d,"
+             "\"gs\":%d,\"name\":\"%s\",\"pm\":%d,\"elapsed\":%u,\"eta\":%d,\"lines\":%u,\"err\":\"%s\"}",
              d->project_name, d->version, sha, p ? p->label : "?", sdcard_mounted() ? "true" : "false",
-             gcode_stream_active() ? "true" : "false", st.stale ? "true" : "false", state, st.mpg);
+             gcode_stream_active() ? "true" : "false", busy ? "true" : "false", st.stale ? "true" : "false", state, st.mpg,
+             (double)st.wx, (double)st.wy, (int)st.feed, (int)st.spindle, st.ov_feed, st.ov_spindle,
+             (int)gs.state, name, permille, (unsigned)gs.elapsed_s, (int)gs.eta_s, (unsigned)gs.lines_acked, err);
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);

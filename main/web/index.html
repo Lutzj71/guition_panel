@@ -28,6 +28,7 @@ header h1 { flex: 1; margin: 0; font-size: 24px; font-weight: 500; }
 .pill.run   { background: #123A26; color: var(--green); }
 .pill.hold  { background: #3A2C0F; color: var(--amber); }
 .pill.alarm { background: #4A1517; color: var(--red-txt); }
+.card[hidden] { display: none; }
 .card {
   background: var(--card); border-radius: 16px; padding: 18px 22px; margin-bottom: 14px;
   display: flex; flex-direction: column; gap: 10px;
@@ -64,7 +65,22 @@ input[type=file] { display: none; }
   <span class="pill" id="pill">…</span>
 </header>
 
-<section class="card">
+<section class="card" id="job" hidden>
+  <h2 id="j-title">Zadanie</h2>
+  <div class="kv">Plik<b id="j-name">–</b></div>
+  <div class="bar on" id="j-bar"><div></div></div>
+  <div class="kv">Postęp<b id="j-pct">–</b></div>
+  <div class="kv">Upłynęło<b id="j-el">–</b></div>
+  <div class="kv">Pozostało (szacunek)<b id="j-eta">–</b></div>
+  <div class="sep"></div>
+  <div class="kv">Pozycja robocza<b id="j-pos">–</b></div>
+  <div class="kv">Posuw<b id="j-feed">–</b></div>
+  <div class="kv">Moc lasera<b id="j-s">–</b></div>
+  <p class="msg err" id="j-err"></p>
+  <p class="hint" id="j-hint"></p>
+</section>
+
+<section class="card opt">
   <h2>Plik G-code na kartę SD</h2>
   <div class="kv">Karta SD panelu<b id="sd">…</b></div>
   <div class="row">
@@ -75,7 +91,7 @@ input[type=file] { display: none; }
   <p class="msg" id="f-m"></p>
 </section>
 
-<section class="card">
+<section class="card opt">
   <h2>Firmware panelu</h2>
   <div class="kv">Działa<b id="ver">…</b></div>
   <div class="row">
@@ -86,7 +102,7 @@ input[type=file] { display: none; }
   <p class="msg" id="o-m"></p>
 </section>
 
-<section class="card">
+<section class="card opt">
   <h2>Firmware płyty</h2>
   <p class="hint">Plik .bin grblHAL (env CREALITY_V427_LASER). Płyta: Idle, sterowanie z panelu, karta SD w płycie.</p>
   <div class="row">
@@ -172,6 +188,33 @@ async function bpoll() {
   } catch (e) { setTimeout(bpoll, 2000); }
 }
 
+// status zadania zamiast przesyłania i aktualizacji
+const GS = { IDLE: 0, RUNNING: 1, PAUSED: 2, DONE: 3, ERROR: 4, ABORTED: 5 };
+function hms(s) {
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, '0');
+  return h ? h + ':' + String(m).padStart(2, '0') + ':' + x : m + ':' + x;
+}
+function showJob(j) {
+  const card = $('job'), panel = j.gs != GS.IDLE;
+  for (const c of document.querySelectorAll('.opt')) c.hidden = j.busy;
+  card.hidden = !j.busy && !panel;            // po zakończeniu karta zostaje, dopóki zadanie nie jest zamknięte na panelu
+  if (card.hidden) return;
+  const held = /^(Hold|Door)/.test(j.state);
+  const title = j.gs == GS.PAUSED || (j.busy && held) ? 'Zadanie wstrzymane' : j.gs == GS.DONE ? 'Zadanie zakończone'
+    : j.gs == GS.ABORTED ? 'Zadanie przerwane' : j.gs == GS.ERROR ? 'Zadanie przerwane błędem' : 'Trwa praca';
+  $('j-title').textContent = title;
+  $('j-name').textContent = panel ? j.name : 'zadanie z komputera';
+  bar('j', panel ? j.pm / 1000 : null);
+  $('j-pct').textContent = panel ? (j.pm / 10).toFixed(1) + '% · linia ' + j.lines : '–';
+  $('j-el').textContent = panel ? hms(j.elapsed) : '–';
+  $('j-eta').textContent = panel && j.eta >= 0 ? hms(j.eta) : '–';
+  $('j-pos').textContent = j.stale ? '–' : 'X ' + j.x.toFixed(2) + ' · Y ' + j.y.toFixed(2) + ' mm';
+  $('j-feed').textContent = j.stale ? '–' : j.feed + ' mm/min (' + j.ovf + '%)';
+  $('j-s').textContent = j.stale ? '–' : 'S' + j.s + ' (' + j.ovs + '%)';
+  $('j-err').textContent = j.stale ? 'Brak łącza z maszyną' : j.err;
+  $('j-hint').textContent = j.busy ? 'Przesyłanie plików i aktualizacje wrócą po zakończeniu pracy.' : '';
+}
+
 // stan maszyny jak pigułka na ekranie panelu
 const STATES = { Idle: 'idle', Run: 'run', Jog: 'run', Home: 'run', Hold: 'hold', Door: 'hold', Alarm: 'alarm' };
 async function spoll() {
@@ -188,6 +231,7 @@ async function spoll() {
     if (mpgNow != j.mpg) { const was = mpgNow; mpgNow = j.mpg; showCur(); if (j.mpg == 1 && !curBuild && was != 1) bpoll(); }
     $('sd').textContent = j.sd ? 'włożona' : 'brak';
     $('sd').style.color = j.sd ? '' : 'var(--red-txt)';
+    showJob(j);
   } catch (e) {
     $('pill').textContent = 'BRAK PANELU'; $('pill').className = 'pill';
   }
